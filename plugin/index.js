@@ -46,6 +46,10 @@ const {
   refreshBulletins,
   ingestSpoolBulletins,
 } = require("./bulletin-source.js");
+const {
+  localNavtexJsonUrl,
+  localNavtexBulletin,
+} = require("./navtex-local.js");
 const { createSpoolWatcher } = require("./spool-watcher.js");
 const {
   loadSynoptic,
@@ -56,6 +60,8 @@ const {
 } = require("./synoptic-source.js");
 const {
   fetchZoneBulletins,
+  gmdssBulletinText,
+  gmdssBulletinUrl,
   parseUkhoWarnings,
   resolveZones,
   ukhoWarningsUrl,
@@ -296,6 +302,7 @@ const DEFAULTS = {
   /** Verified NWS High Seas Forecast feeds (METAREA XII/XV). The
    * METAREA XIV issuer (MetService) gets added as a URL once a
    * working endpoint is confirmed on board. */
+  bulletin_auto_sources: true,
   bulletin_urls: [
     "https://api.weather.gov/products/types/HSF/locations/NP",
     "https://api.weather.gov/products/types/HSF/locations/EP1",
@@ -342,6 +349,7 @@ module.exports = (app) => {
   let db = null;
   /** Bulletin source URLs (from configuration). */
   let bulletinUrls = DEFAULTS.bulletin_urls;
+  let bulletinAutoSources = DEFAULTS.bulletin_auto_sources;
   /** TGFTP station→zone table (from configuration). */
   let bulletinStations = DEFAULTS.bulletin_stations;
   /** Spool directory (from configuration): where the on-board HF
@@ -656,23 +664,6 @@ module.exports = (app) => {
   }
 
   /**
-   * Pulls the configured extra bulletin feeds with their source
-   * status recorded.
-   *
-   * @returns {Promise<object>} refreshBulletins result
-   */
-  async function refreshCustomBulletins() {
-    const errors = new Map();
-    const result = await refreshBulletins({
-      dataDir: app.getDataDirPath(),
-      urls: bulletinUrls,
-      onFailure: (url, error) => errors.set(url, error),
-    });
-    recordCustomBulletinStatuses(result, errors);
-    return result;
-  }
-
-  /**
    * Whether the internet link currently allows fetching.
    *
    * @returns {boolean}
@@ -908,8 +899,8 @@ module.exports = (app) => {
    * @returns {Array<object>} Geometric blocks not on the console
    */
   function widerBlocksForEntry(entry, excludeTexts) {
-    if (entry.format === "ukho-json") {
-      return []; // UKHO warnings are already track-filtered directly
+    if (entry.format === "ukho-json" || entry.format === "navtex-local-json") {
+      return [];
     }
     const bulletin = filterBulletin({
       rawText: entry.text,
@@ -926,11 +917,41 @@ module.exports = (app) => {
   }
 
   async function bulletinForTrack(waypoints) {
-    const cached = await loadBulletinCache(app.getDataDirPath());
+    const track = waypoints.map((w) => [w.lon, w.lat]);
+    const configured = new Set(bulletinUrls);
+    const local = new Map();
+    const stored = await loadBulletinCache(app.getDataDirPath());
+    const cached = stored
+      .map((entry) => {
+        // Old cache entries from the automatic portal may contain a full HTML page.
+        if (entry.zone == null || entry.url !== gmdssBulletinUrl(entry.zone)) {
+          return entry;
+        }
+        return { ...entry, text: gmdssBulletinText(entry.text) };
+      })
+      .filter((entry) => {
+        if (entry.text == null) return false;
+        if (entry.format === "navtex-local-json") {
+          if (!configured.has(entry.url)) return false;
+          const bulletin = localNavtexBulletin(entry, track, {
+            distanceNm: distanceNmLatLon,
+            resolveZones,
+          });
+          if (!bulletin) return false;
+          local.set(entry, bulletin);
+          return true;
+        }
+        if (localNavtexJsonUrl(entry.url)) return false; // Legacy text snapshots
+        return (
+          bulletinAutoSources ||
+          (entry.zone == null &&
+            (entry.source === "spool" || configured.has(entry.url)))
+        );
+      });
     if (cached.length === 0) {
       return null;
     }
-    const track = waypoints.map((w) => [w.lon, w.lat]);
+    const metaFor = (entry) => local.get(entry) ?? bulletinMetaForEntry(entry);
     // The bulletins for OUR waters: the zone-tagged issuers (the
     // TGFTP stations pulled for our zones), the UKHO coordinates, and
     // any entry whose declared coverage contains the track — the
@@ -939,7 +960,11 @@ module.exports = (app) => {
     // moment another feed joined the cache, and the crew's
     // current-area bulletin vanished while it still applied.
     const ours = cached.filter((entry) => {
-      if (entry.zone != null || entry.format === "ukho-json") {
+      if (
+        local.has(entry) ||
+        entry.zone != null ||
+        entry.format === "ukho-json"
+      ) {
         return true;
       }
       const coverage = parseCoverageArea(entry.text);
@@ -964,7 +989,7 @@ module.exports = (app) => {
     const widerSeen = new Set();
     const wider = [];
     for (const entry of ours) {
-      const blocks = blocksForEntry(entry, track);
+      const blocks = local.get(entry)?.blocks ?? blocksForEntry(entry, track);
       if (blocks.length > 0) {
         merged.push({ entry, blocks });
       }
@@ -993,22 +1018,19 @@ module.exports = (app) => {
       // raw reading console is not — the crew offshore reads the
       // bulletin itself. The newest zone-tagged entry is their ocean's
       // text; the empty flag tells the console nothing is in force.
-      if (cached.length === 0) {
-        return null;
-      }
       // The newest entry with a usable meta dates the calm; an entry
       // whose text carries no area (an open-meteo stub, a routing
       // frame) parses to no meta and must not blank the issue time
       let meta = null;
       for (const entry of ours) {
-        meta = bulletinMetaForEntry(entry);
+        meta = metaFor(entry);
         if (meta) {
           break;
         }
       }
       // The raw console reads the whole set, same as the in-force case
       const texts = ours
-        .map((entry) => bulletinMetaForEntry(entry)?.bulletinText ?? "")
+        .map((entry) => metaFor(entry)?.bulletinText ?? "")
         .filter(Boolean);
       return {
         empty: true,
@@ -1039,14 +1061,14 @@ module.exports = (app) => {
     // reading material and the parse's safety net, whatever the
     // filtered blocks retained. The bulletins are human-written and
     // reformat without notice.
-    const meta = bulletinMetaForEntry(merged[0].entry) ?? {
+    const meta = metaFor(merged[0].entry) ?? {
       header: "",
       issuedAt: merged[0].entry.fetchedAt ?? new Date(0).toISOString(),
       bulletinText: merged[0].entry.text,
       source: merged[0].entry.source ?? "api",
     };
     const texts = ours
-      .map((entry) => bulletinMetaForEntry(entry)?.bulletinText ?? "")
+      .map((entry) => metaFor(entry)?.bulletinText ?? "")
       .filter(Boolean);
     return {
       ...meta,
@@ -1067,7 +1089,7 @@ module.exports = (app) => {
    */
   async function refreshBulletinsOnline(trigger, waypoints = []) {
     const track = waypoints.map((w) => [w.lon, w.lat]);
-    const zones = resolveZones(track);
+    const zones = bulletinAutoSources ? resolveZones(track) : [];
     if (!isOnline()) {
       // Skipped cycles are recorded, not hidden (work doc #23): the
       // checklist must distinguish "not attempted, boat offline"
@@ -1132,17 +1154,14 @@ module.exports = (app) => {
         sourceStatus?.record({ ...ukhoZoneSource(zone), url, error });
       }
     }
+    const errors = new Map();
     const result = await refreshBulletins({
       dataDir: app.getDataDirPath(),
-      urls: [],
+      urls: bulletinUrls,
       zoneBulletins,
+      onFailure: (url, error) => errors.set(url, error),
     });
-    // Custom extra feeds (source-agnostic escape hatch)
-    if (bulletinUrls.length > 0) {
-      const extra = await refreshCustomBulletins();
-      result.fetched.push(...extra.fetched);
-      result.failed.push(...extra.failed);
-    }
+    recordCustomBulletinStatuses(result, errors);
     if (result.fetched.length > 0) {
       app.debug?.(
         `Bulletins refreshed (${trigger}) zones ${zones.join(",") || "none"}: ` +
@@ -1150,6 +1169,7 @@ module.exports = (app) => {
           (result.failed.length ? `, ${result.failed.length} failed` : ""),
       );
     }
+    return result;
   }
 
   /**
@@ -1482,6 +1502,8 @@ module.exports = (app) => {
     const fresh = await bulletinForTrack(payload.waypoints);
     if (fresh) {
       payload.metareaBulletin = fresh;
+    } else {
+      delete payload.metareaBulletin;
     }
     // The publication track is view-independent — the payload's own
     // refiltered bulletin stays per-view for the console. The served
@@ -3457,12 +3479,19 @@ module.exports = (app) => {
           enum: ["Minor", "Moderate", "Severe", "Extreme"],
           default: DEFAULTS.cap_min_severity,
         },
+        bulletin_auto_sources: {
+          type: "boolean",
+          title: "Fetch automatic METAREA and UKHO bulletins",
+          description:
+            "Disable to use only your configured bulletin URLs and any offline spool files.",
+          default: DEFAULTS.bulletin_auto_sources,
+        },
         bulletin_urls: {
           type: "array",
           title: "High Seas Bulletin Sources (NAVAREA / HSF text)",
           description:
-            "Plain-text or api.weather.gov product URLs, filtered per " +
-            "route and cached. Add the METAREA XIV source when verified.",
+            "Plain-text, api.weather.gov product, or Node-RED local NAVTEX URLs. " +
+            "For Node-RED, use /navtex/local/json in radius or named-area mode.",
           items: { type: "string" },
           default: DEFAULTS.bulletin_urls,
         },
@@ -3535,6 +3564,7 @@ module.exports = (app) => {
       bulletinUrls = Array.isArray(config.bulletin_urls)
         ? config.bulletin_urls
         : [];
+      bulletinAutoSources = config.bulletin_auto_sources !== false;
       publishNotesEnabled = config.publish_metarea_notes !== false;
       // GDACS hazard events (work doc #22): one switch covers the
       // feed, the briefing surface and the chart notes
@@ -4207,12 +4237,14 @@ module.exports = (app) => {
         // Zone-targeted pull against the vessel position when known
         // (work doc #9), then the configured extra feeds
         const position = vesselPosition();
-        await refreshBulletinsOnline(
+        const result = await refreshBulletinsOnline(
           "manual",
           position ? [{ lat: position.lat, lon: position.lon }] : [],
         );
-        const result = await refreshCustomBulletins();
-        res.json(result);
+        res.json({
+          ...result,
+          fetched: result.fetched.filter((url) => bulletinUrls.includes(url)),
+        });
       });
 
       router.get("/api/brief-meta", (_req, res) => {

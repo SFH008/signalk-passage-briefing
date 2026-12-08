@@ -229,8 +229,25 @@ test("fetch ladder: portal runs when no configured station answered", async () =
   });
   assert.equal(entries.length, 1);
   assert.match(entries[0].url, /gmdss/);
+  assert.equal(entries[0].text, "MARINE WEATHER BULLETIN FOR SUBTROPIC");
   // The whole ladder answered: no failure recorded
   assert.equal(failures.length, 0);
+});
+
+test("fetch ladder reports a portal landing page as unavailable", async () => {
+  const failures = [];
+  const entries = await fetchZoneBulletins({
+    zones: [3],
+    fetchImpl: async () => ({
+      ok: true,
+      text: async () =>
+        "<!doctype html><html><body><p>GALE WARNING</p></body></html>",
+    }),
+    onFailure: (zone, _url, error) => failures.push({ zone, error }),
+  });
+  assert.deepEqual(entries, []);
+  assert.equal(failures[0].zone, 3);
+  assert.match(failures[0].error.message, /did not return a bulletin/);
 });
 
 test("fetch ladder: TGFTP preferred when configured, portal fallback", async () => {

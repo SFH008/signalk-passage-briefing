@@ -1,0 +1,181 @@
+// Structured output from the Node-RED /navtex/local endpoint.
+const FRESH_MS = 24 * 60 * 60 * 1000;
+const LOCAL_PATH = /\/navtex\/local\/(?:txt|md|json)\/?$/;
+const WARNING_LIST =
+  /\b(?:(?:SEVERE|NEAR)\s+)?(?:GALE(?:\s+OR\s+NEAR GALE)?|STORM|HURRICANE)\s+WARNINGS?\s*:\s*([^.!?\n=]+)/gi;
+const HAZARD_WARNING =
+  /^(?:\*+\s*)?(?:(?:SEVERE|NEAR)\s+)?(?:GALE|STORM|HURRICANE|TROPICAL (?:STORM|CYCLONE)|TSUNAMI|SEVERE THUNDERSTORM)\s+WARNING\b/i;
+
+function localNavtexJsonUrl(value) {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (
+    !url ||
+    !/^https?:$/.test(url.protocol) ||
+    !LOCAL_PATH.test(url.pathname)
+  ) {
+    return null;
+  }
+  url.pathname = url.pathname.replace(/(?:txt|md|json)\/?$/, "json");
+  return url.href;
+}
+
+function isFresh(timestamp, now) {
+  const age = now - Date.parse(timestamp);
+  return age >= 0 && age < FRESH_MS;
+}
+
+function areaKey(name) {
+  return name
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toUpperCase()
+    .replace(/^S\.?\s*VICENTE$/, "SAO VICENTE")
+    .replace(/^ALGER$/, "ALGERIA");
+}
+
+function parseLocalNavtex(text) {
+  const feed = JSON.parse(text);
+  if (
+    !["areas", "radius"].includes(feed?.mode) ||
+    !Array.isArray(feed.entries)
+  ) {
+    throw new Error(
+      "Expected Node-RED local NAVTEX JSON in areas or radius mode",
+    );
+  }
+  if (feed.mode === "areas" && ![1, 2, 3].includes(feed.area)) {
+    throw new Error("Local NAVTEX named-area feed requires METAREA 1, 2, or 3");
+  }
+  if (
+    feed.mode === "radius" &&
+    (feed.positionFresh !== true ||
+      !Number.isFinite(feed.position?.lat) ||
+      !Number.isFinite(feed.position?.lon) ||
+      !Number.isFinite(feed.radiusNm) ||
+      feed.radiusNm <= 0)
+  ) {
+    throw new Error(
+      "Local NAVTEX radius feed requires a fresh vessel position",
+    );
+  }
+
+  const entries = [];
+  for (const entry of feed.entries) {
+    if (typeof entry?.text !== "string" || !Array.isArray(entry.blocks)) {
+      continue; // Only the individually matched blocks have subarea scope.
+    }
+    const blocks = entry.blocks.filter(
+      (block) => typeof block?.text === "string" && block.text.trim(),
+    );
+    const names = new Map();
+    for (const block of blocks) {
+      const areas = block.areaNames ?? block.areas;
+      if (!Array.isArray(areas)) continue;
+      for (const name of areas) {
+        if (typeof name === "string") names.set(areaKey(name), name);
+      }
+    }
+    if (!names.size) continue;
+
+    // The local flow puts the issuer's area lists in its bulletin context.
+    // Only keep explicitly named areas that also occur in selected blocks.
+    const warnings = [];
+    for (const match of entry.text.matchAll(WARNING_LIST)) {
+      const lineStart = entry.text.lastIndexOf("\n", match.index - 1) + 1;
+      const preceding = entry.text.slice(lineStart, match.index);
+      if (/\b(?:OUTLOOK\b|NO\s*$)/i.test(preceding)) continue;
+      const matched = match[1]
+        .split(/[,;]|\s+AND\s+/i)
+        .map((name) => names.get(areaKey(name)))
+        .filter(Boolean);
+      if (matched.length) {
+        const label = match[0].slice(0, match[0].indexOf(":"));
+        warnings.push(`${label}: ${[...new Set(matched)].join(", ")}.`);
+      }
+    }
+    for (const block of blocks) {
+      const body = block.text.trim();
+      if (
+        HAZARD_WARNING.test(body) &&
+        !/\b(?:NONE|NIL|CANCEL(?:LED|ED|LATION)?)\b/i.test(body)
+      ) {
+        warnings.push(body);
+      }
+    }
+    entries.push({
+      title: entry.title || entry.product || "Local marine bulletin",
+      sourceUrl: entry.sourceUrl,
+      lastCheckedAt: entry.lastCheckedAt,
+      text: blocks.map((block) => block.text.trim()).join("\n\n"),
+      warnings,
+    });
+  }
+  return {
+    mode: feed.mode,
+    area: feed.area,
+    position: feed.position,
+    radiusNm: feed.radiusNm,
+    entries,
+  };
+}
+
+function localNavtexBulletin(
+  entry,
+  track,
+  { distanceNm, resolveZones },
+  now = Date.now(),
+) {
+  let feed;
+  try {
+    feed = JSON.parse(entry.text);
+  } catch {
+    return null;
+  }
+  if (
+    !Array.isArray(feed?.entries) ||
+    !track.length ||
+    !isFresh(entry.fetchedAt, now)
+  ) {
+    return null;
+  }
+  if (feed.mode === "areas" && !resolveZones(track).includes(feed.area)) {
+    return null;
+  }
+  if (
+    feed.mode === "radius" &&
+    !track.some(
+      ([lon, lat]) =>
+        distanceNm(lat, lon, feed.position.lat, feed.position.lon) <=
+        feed.radiusNm,
+    )
+  ) {
+    return null;
+  }
+  const entries = feed.entries.filter((item) =>
+    isFresh(item.lastCheckedAt, now),
+  );
+  if (!entries.length) return null;
+  return {
+    header: "Local NAVTEX bulletins",
+    issuedAt: entry.fetchedAt,
+    bulletinText: entries
+      .map((item) => [item.title, ...item.warnings, item.text].join("\n\n"))
+      .join("\n\n"),
+    source: entry.source,
+    blocks: entries.flatMap((item) =>
+      item.warnings.map((text) => ({
+        text,
+        subject: null,
+        geometryType: null,
+        geometry: null,
+        source: entry.source,
+        sourceUrl: /^https?:\/\//i.test(item.sourceUrl ?? "")
+          ? item.sourceUrl
+          : entry.url,
+      })),
+    ),
+  };
+}
+
+module.exports = { localNavtexJsonUrl, parseLocalNavtex, localNavtexBulletin };

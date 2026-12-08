@@ -51,6 +51,15 @@ The Open-Meteo entries below are the fallback weather source: used when no Weath
 - NOAA TGFTP (`tgftp.nws.noaa.gov`) — raw METAREA bulletin text for the resolved GMDSS zone's station (e.g. `FQPS01 NFFN` for XIV)
 - WMO GMDSS portal (`weather.gmdss.org`) — per-zone bulletin pages, fallback when the TGFTP station is not configured
 - api.weather.gov product API — US High Seas Forecast texts (default `bulletin_urls`: HSF NP/EP1/EP2); extra sources can be added via the `bulletin_urls` configuration (plain text or api.weather.gov product URLs; UKHO MSI JSON works too)
+
+### Use a local Node-RED NAVTEX feed
+
+In the Passage Briefing plugin settings, turn off **Fetch automatic METAREA and UKHO bulletins** and replace the entries under **High Seas Bulletin Sources** with your local Node-RED URL. Automatic sources are enabled by default for existing installations.
+
+- Use `http://<server>:<port>/navtex/local/json?mode=radius&radiusNm=100` for a 100 nautical mile search around the live vessel position. Adjust the radius to suit your passage. Add `&strict=1` to use verified coverage supplied to the flow and declared product coverage in place of its approximate screening envelopes.
+- Use `http://<server>:<port>/navtex/local/json?mode=areas&area=2&names=SAO%20VICENTE,CADIZ` for a fixed set of named forecast areas. Set the METAREA number and names for your waters.
+
+Existing `/navtex/local/txt` and `/navtex/local/md` URLs use the sibling JSON endpoint with the same query parameters. For this feed, **Warnings for these waters** shows explicit warnings tied to selected named areas. The bulletin reader includes their forecast blocks. Whole-product matches and location-unresolved text are available in Node-RED's feed. Node-RED's retrieval timestamps determine cache freshness, as distinct from the issuing authority's validity period.
 - [Space-Track](https://www.space-track.org) — TIP (Trajectory Impact Prediction) messages, the only machine-readable source of satellite reentry predictions; needs a free account configured in the plugin, without which the reentry watch stays off. The predicted decay is refined on board with the object's CelesTrak elements and the vessel-visible geometry (fireball at night, sunlit smoke streak by day) computed from the propagator and the sky, not taken from the message
 - [Launch Library 2](https://thespacedevs.com/llapi) — upcoming rocket launches with pad coordinates (no account); the briefing names only launches whose twilight geometry would make the plume visible from the vessel's position
 

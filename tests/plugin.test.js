@@ -3655,6 +3655,116 @@ test("metarea console: wrong-ocean entries lose the headline to zone bulletins",
   plugin.stop();
 });
 
+test("configured local NAVTEX replaces cached editions and omits automatic and unresolved warnings", async () => {
+  const { saveBulletinCache } = require("../plugin/bulletin-source.js");
+  const app = createMockApp();
+  app.getSelfPath = (path) =>
+    path === "navigation.position" ? { latitude: 36.5, longitude: -7.5 } : null;
+  const configuredUrl =
+    "http://localhost:3000/navtex/local/txt?mode=radius&radiusNm=100";
+  const plugin = pluginFactory(app);
+  plugin.start({
+    bulletin_auto_sources: false,
+    bulletin_urls: [configuredUrl],
+  });
+  plugin.registerWithRouter(app.router);
+  const call = async (path) => {
+    const route = app.getRoutes().find((item) => item.path === path);
+    let payload;
+    await route.handler(
+      { query: {} },
+      {
+        json: (value) => {
+          payload = value;
+        },
+      },
+    );
+    return payload;
+  };
+  const now = new Date().toISOString();
+  const noisy = "GALE WARNING: UNRELATED FALLBACK";
+  const sourceUrl = "https://issuer.example/current";
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  let clear = false;
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    if (!String(url).startsWith("http://localhost:3000/navtex/")) {
+      throw new Error("Unexpected request");
+    }
+    return {
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          mode: "radius",
+          positionFresh: true,
+          position: { lat: 36.5, lon: -7.5 },
+          radiusNm: 100,
+          entries: [
+            {
+              title: "Issuer forecast",
+              sourceUrl,
+              lastCheckedAt: now,
+              text: [
+                "GALE OR NEAR GALE WARNINGS: NONE.",
+                clear
+                  ? "NO NEAR GALE OR GALE EXP."
+                  : "GALE OR NEAR GALE WARNINGS: CADIZ, LION.",
+                "NO GALE WARNINGS: CADIZ.",
+                "OUTLOOK FOR THE NEXT 12 HOURS GALE FORCE WINDS NOT EXPECTED=",
+              ].join("\n"),
+              blocks: [
+                {
+                  text: "CADIZ. W 4 OR 5. CHANCE OF THUNDERSTORM.",
+                  areaNames: ["CADIZ"],
+                },
+              ],
+            },
+            { text: noisy, lastCheckedAt: now },
+          ],
+          unresolved: [{ text: "STORM WARNING: WEST BLACK SEA" }],
+        }),
+    };
+  };
+  try {
+    await saveBulletinCache(app.getDataDirPath(), [
+      {
+        url: "https://weather.gmdss.org/II.html",
+        text: noisy,
+        fetchedAt: now,
+        zone: 2,
+      },
+      { url: configuredUrl, text: noisy, fetchedAt: now, source: "api" },
+    ]);
+    assert.equal(await call("/api/bulletin"), null);
+    app.getDeltaHandlers()[0]({
+      updates: [
+        { values: [{ path: "network.internet.state", value: "online" }] },
+      ],
+    });
+    await call("/api/bulletin/refresh");
+    assert.deepEqual(requests, [configuredUrl.replace("/txt?", "/json?")]);
+    const bulletin = await call("/api/bulletin");
+    assert.deepEqual(
+      bulletin.blocks.map((block) => block.text),
+      ["GALE OR NEAR GALE WARNINGS: CADIZ."],
+    );
+    assert.equal(bulletin.blocks[0].sourceUrl, sourceUrl);
+    assert.match(bulletin.bulletinText, /CHANCE OF THUNDERSTORM/);
+    assert.doesNotMatch(
+      bulletin.bulletinText,
+      /LION|FALLBACK|WEST BLACK SEA|OUTLOOK/,
+    );
+
+    clear = true;
+    await call("/api/bulletin/refresh");
+    assert.deepEqual((await call("/api/bulletin")).blocks, []);
+  } finally {
+    plugin.stop();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("wider-area severe warnings ride the payload for the map (work doc #47)", async () => {
   // The TC Wati bulletin: a Neiafu vessel keeps the storm warning,
   // while the gale polygon 300 nm east is severe, geometric and

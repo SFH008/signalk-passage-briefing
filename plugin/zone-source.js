@@ -308,6 +308,16 @@ function extractGmdssPre(html) {
     .trim();
 }
 
+function gmdssBulletinText(response) {
+  const text = response.trim();
+  if (
+    !/<(?:!doctype\s+html|html\b|head\b|body\b|pre\b|p\b|div\b)/i.test(text)
+  ) {
+    return text || null;
+  }
+  return extractGmdssPre(text) || null;
+}
+
 /**
  * Fetches zone bulletins through the doc #9 ladder. For each active
  * zone: every configured TGFTP station (a METAREA can carry several
@@ -362,10 +372,14 @@ async function fetchZoneBulletins({
     }
     const url = gmdssBulletinUrl(zone);
     try {
-      const { text } = await resolveBulletinSource(url, {
+      const { text: response } = await resolveBulletinSource(url, {
         fetchImpl,
         timeoutMs,
       });
+      const text = gmdssBulletinText(response);
+      if (!text) {
+        throw new Error("GMDSS portal did not return a bulletin text block");
+      }
       out.push({ url, text, source: "api", zone });
     } catch (error) {
       // Zone unavailable this cycle: skip, next refresh retries
@@ -454,5 +468,6 @@ module.exports = {
   parseRnwHtml,
   tgftpUrl,
   extractGmdssPre,
+  gmdssBulletinText,
   fetchZoneBulletins,
 };

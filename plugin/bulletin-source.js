@@ -4,8 +4,8 @@
  * fetches — internet only while the link is up, everything cached on
  * disk so the briefing survives the other 23 offline hours.
  *
- * The configured URLs are pulled verbatim (plain text or RSS/XML —
- * anything text-shaped runs through the same filtering pipeline).
+ * Configured text sources use the bulletin engine. Node-RED local
+ * NAVTEX sources use the structured feed's geographic selections.
  * Raw texts persist in `weather/bulletins.json` keyed by URL; the
  * newest entry per URL wins, and the cache keeps the freshest
  * `KEEP_BULLETINS` entries overall.
@@ -20,6 +20,7 @@ const { mkdir, readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const { writeFileAtomic } = require("./fs-atomic.js");
 const { resolveBulletinSource } = require("./bulletin-engine.js");
+const { localNavtexJsonUrl, parseLocalNavtex } = require("./navtex-local.js");
 
 /** Maximum cached bulletin entries across all URLs. */
 const KEEP_BULLETINS = 20;
@@ -63,6 +64,18 @@ function cachePath(dataDir) {
   return join(dataDir, "weather", "bulletins.json");
 }
 
+function newestBulletins(entries) {
+  const seen = new Set();
+  return [...entries]
+    .sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt))
+    .filter((entry) => {
+      const key = JSON.stringify([entry.zone ?? null, entry.url]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
 /**
  * Loads the bulletin cache. Missing or corrupt file → empty cache
  * (the next online refresh repopulates it).
@@ -74,15 +87,15 @@ async function loadBulletinCache(dataDir) {
   try {
     const raw = JSON.parse(await readFile(cachePath(dataDir), "utf8"));
     const entries = Array.isArray(raw.entries) ? raw.entries : [];
-    return entries
-      .filter(
+    return newestBulletins(
+      entries.filter(
         (e) =>
           e &&
           typeof e.url === "string" &&
           typeof e.fetchedAt === "string" &&
           typeof e.text === "string",
-      )
-      .sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt));
+      ),
+    );
   } catch {
     return [];
   }
@@ -99,9 +112,7 @@ async function loadBulletinCache(dataDir) {
  * @returns {Promise<void>}
  */
 async function saveBulletinCache(dataDir, entries) {
-  const pruned = [...entries]
-    .sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt))
-    .slice(0, KEEP_BULLETINS);
+  const pruned = newestBulletins(entries).slice(0, KEEP_BULLETINS);
   await mkdir(join(dataDir, "weather"), { recursive: true });
   await writeFileAtomic(
     cachePath(dataDir),
@@ -155,15 +166,17 @@ async function refreshBulletinsUnlocked({
   }
   for (const url of urls) {
     try {
-      const { text, source } = await resolveBulletinSource(url, {
+      const localUrl = localNavtexJsonUrl(url);
+      const { text, source } = await resolveBulletinSource(localUrl ?? url, {
         fetchImpl,
         ...(timeoutMs != null ? { timeoutMs } : {}),
       });
       cached.unshift({
         url,
         fetchedAt: new Date().toISOString(),
-        text,
+        text: localUrl ? JSON.stringify(parseLocalNavtex(text)) : text,
         source,
+        ...(localUrl ? { format: "navtex-local-json" } : {}),
       });
       fetched.push(url);
     } catch (error) {
@@ -172,7 +185,7 @@ async function refreshBulletinsUnlocked({
     }
   }
   await saveBulletinCache(dataDir, cached);
-  return { fetched, failed, entries: cached };
+  return { fetched, failed, entries: newestBulletins(cached) };
 }
 
 /**
