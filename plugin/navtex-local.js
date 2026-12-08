@@ -114,6 +114,7 @@ function parseLocalNavtex(text) {
   return {
     mode: feed.mode,
     area: feed.area,
+    region: feed.region,
     position: feed.position,
     radiusNm: feed.radiusNm,
     entries,
@@ -158,6 +159,13 @@ function localNavtexBulletin(
   if (!entries.length) return null;
   return {
     header: "Local NAVTEX bulletins",
+    localFeeds: [
+      {
+        label:
+          feed.region === "sw-iberia" ? "SW Iberia NAVTEX" : "Local NAVTEX",
+        count: entries.length,
+      },
+    ],
     issuedAt: entry.fetchedAt,
     bulletinText: entries
       .map((item) => [item.title, ...item.warnings, item.text].join("\n\n"))

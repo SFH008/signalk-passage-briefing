@@ -951,6 +951,13 @@ module.exports = (app) => {
     if (cached.length === 0) {
       return null;
     }
+    const localFeedMetadata = local.size
+      ? {
+          localFeeds: [...local.values()].flatMap(
+            (bulletin) => bulletin.localFeeds,
+          ),
+        }
+      : {};
     const metaFor = (entry) => local.get(entry) ?? bulletinMetaForEntry(entry);
     // The bulletins for OUR waters: the zone-tagged issuers (the
     // TGFTP stations pulled for our zones), the UKHO coordinates, and
@@ -1035,6 +1042,7 @@ module.exports = (app) => {
       return {
         empty: true,
         ...(meta ?? {}),
+        ...localFeedMetadata,
         issuedAt:
           meta?.issuedAt ?? cached[0]?.fetchedAt ?? new Date(0).toISOString(),
         bulletinText: texts.join("\n\n") || (meta?.bulletinText ?? ""),
@@ -1072,6 +1080,7 @@ module.exports = (app) => {
       .filter(Boolean);
     return {
       ...meta,
+      ...localFeedMetadata,
       bulletinText: texts.join("\n\n") || meta.bulletinText,
       blocks,
       wider,

@@ -111,6 +111,8 @@ class ConditionsHere extends HTMLElement {
         dt { color: var(--color-grey); }
         dd { margin: 0; font-family: var(--font-data, ui-monospace, monospace); }
         .console { margin: 0; white-space: pre-wrap; font-family: var(--font-data, ui-monospace, monospace); font-size: 0.85rem; }
+        #bulletin-reader summary { cursor: pointer; font-weight: 700; }
+        #bulletin-reader pre { margin-top: 12px; overflow-wrap: anywhere; }
         .severe { color: var(--color-red); font-weight: 700; }
         .card-head {
           display: flex; align-items: center; justify-content: space-between;
@@ -177,6 +179,10 @@ class ConditionsHere extends HTMLElement {
         <div class="console" id="warnings"></div>
         <pb-map-view id="warnings-map" hidden></pb-map-view>
       </section>
+      <details class="sk-card" id="bulletin-reader" hidden>
+        <summary id="bulletin-title">Marine bulletins</summary>
+        <pre class="console" id="bulletin-text"></pre>
+      </details>
       <synoptic-chart hidden></synoptic-chart>
       <section class="sk-card" id="events-card" hidden>
         <h3>Celestial &amp; space events</h3>
@@ -207,6 +213,9 @@ class ConditionsHere extends HTMLElement {
     this._spark = this.shadowRoot.getElementById("spark");
     this._warningsCard = this.shadowRoot.getElementById("warnings-card");
     this._warningsEl = this.shadowRoot.getElementById("warnings");
+    this._bulletinReader = this.shadowRoot.getElementById("bulletin-reader");
+    this._bulletinTitle = this.shadowRoot.getElementById("bulletin-title");
+    this._bulletinText = this.shadowRoot.getElementById("bulletin-text");
     this._eventsCard = this.shadowRoot.getElementById("events-card");
     this._eventsEl = this.shadowRoot.getElementById("events");
     this._hazardsCard = this.shadowRoot.getElementById("hazards-card");
@@ -337,7 +346,8 @@ class ConditionsHere extends HTMLElement {
     // Warnings: filtered NAVAREA/NAVTEX blocks for these waters —
     // all blocks inside ONE console box, blank-line separated; the
     // map beneath draws their geometry (work doc #47)
-    const blocks = payload?.metareaBulletin?.blocks ?? [];
+    const bulletin = payload?.metareaBulletin;
+    const blocks = bulletin?.blocks ?? [];
     this._warningsCard.hidden = blocks.length === 0;
     this._warningsEl.innerHTML = "";
     this._warningsEl.style.whiteSpace = "normal";
@@ -358,6 +368,18 @@ class ConditionsHere extends HTMLElement {
       }
       this._warningsEl.appendChild(pre);
     }
+    const bulletinText = bulletin?.bulletinText?.trim() ?? "";
+    const localFeeds = bulletin?.localFeeds ?? [];
+    this._bulletinReader.hidden = !bulletinText;
+    this._bulletinTitle.textContent = localFeeds.length
+      ? localFeeds
+          .map(
+            ({ label, count }) =>
+              `${label} · ${count} ${count === 1 ? "bulletin" : "bulletins"}`,
+          )
+          .join(" / ")
+      : "Marine bulletins";
+    this._bulletinText.textContent = bulletinText;
     // The map needs the vessel position (the here payload's single
     // waypoint) and the warning shapes; hidden until there are any
     const map = this.shadowRoot.getElementById("warnings-map");

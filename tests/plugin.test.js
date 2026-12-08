@@ -3765,6 +3765,67 @@ test("configured local NAVTEX replaces cached editions and omits automatic and u
   }
 });
 
+test("SW Iberia bulletin reader returns all six products on a calm day", async () => {
+  const { saveBulletinCache } = require("../plugin/bulletin-source.js");
+  const { parseLocalNavtex } = require("../plugin/navtex-local.js");
+  const now = new Date().toISOString();
+  const titles = Array.from(
+    { length: 6 },
+    (_, index) => `SW Iberia issuer ${index + 1}`,
+  );
+  const feed = parseLocalNavtex(
+    JSON.stringify({
+      mode: "areas",
+      area: 2,
+      region: "sw-iberia",
+      entries: titles.map((title) => ({
+        title,
+        lastCheckedAt: now,
+        text: "GALE OR NEAR GALE WARNINGS: NONE.",
+        blocks: [{ text: "CADIZ. W 4 OR 5.", areas: ["CADIZ"] }],
+      })),
+    }),
+  );
+  const url =
+    "http://localhost:1880/navtex/local/json?mode=areas&area=2&region=sw-iberia";
+  const app = createMockApp();
+  app.getSelfPath = (path) =>
+    path === "navigation.position"
+      ? { latitude: 37.02, longitude: -7.94 }
+      : null;
+  const plugin = pluginFactory(app);
+  plugin.start({ bulletin_urls: [url], bulletin_auto_sources: false });
+  plugin.registerWithRouter(app.router);
+  try {
+    await saveBulletinCache(app.getDataDirPath(), [
+      {
+        url,
+        fetchedAt: now,
+        text: JSON.stringify(feed),
+        source: "api",
+        format: "navtex-local-json",
+      },
+    ]);
+    let payload;
+    const route = app.getRoutes().find((item) => item.path === "/api/bulletin");
+    await route.handler(
+      { query: {} },
+      {
+        json: (body) => {
+          payload = body;
+        },
+      },
+    );
+    assert.deepEqual(payload.localFeeds, [
+      { label: "SW Iberia NAVTEX", count: 6 },
+    ]);
+    assert.deepEqual(payload.blocks, []);
+    for (const title of titles) assert.ok(payload.bulletinText.includes(title));
+  } finally {
+    plugin.stop();
+  }
+});
+
 test("wider-area severe warnings ride the payload for the map (work doc #47)", async () => {
   // The TC Wati bulletin: a Neiafu vessel keeps the storm warning,
   // while the gale polygon 300 nm east is severe, geometric and
