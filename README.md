@@ -58,7 +58,17 @@ In the Passage Briefing plugin settings, turn off **Fetch automatic METAREA and 
 
 - Use `http://<server>:<port>/navtex/local/json?mode=radius&radiusNm=100` for a 100 nautical mile search around the live vessel position. Adjust the radius to suit your passage. Add `&strict=1` to use verified coverage supplied to the flow and declared product coverage in place of its approximate screening envelopes.
 - With the matching Node-RED function update, add `&position=signalk` to let Passage Briefing send the vessel's current Signal K coordinates to the configured endpoint. While online, Passage Briefing checks movement every minute and refreshes the local feed after 10 nautical miles of movement or one hour at the same location. This uses the flow's available geographic coverage and leaves planned-route calculation and other bulletin sources on their existing schedules.
-- When using the embedded Node-RED flow in Signal K, set the source to `http://127.0.0.1:3000/plugins/signalk-node-red/redApi/navtex/local/json?mode=radius&radiusNm=100&position=signalk&transport=embedded`. This passes the request inside the Signal K process. The HTTP endpoint in the embedded editor remains subject to Signal K authentication.
+
+#### Embedded Node-RED setup
+
+1. Import [the included NAVTEX flow](doc/navtex-metarea-i-ii-iii-embedded.flow.json) into the embedded Node-RED editor from **Signal K Admin → Webapps → Node-RED**. Enable one NAVTEX tab and deploy. The flow polls WMO at startup and hourly.
+2. Set **High Seas Bulletin Sources** to the URL below, save, and click **Update now** after the first poll. Adjust `radiusNm` for your waters.
+
+```text
+http://127.0.0.1:3000/plugins/signalk-node-red/redApi/navtex/local/json?mode=radius&radiusNm=100&position=signalk&transport=embedded
+```
+
+Passage Briefing supplies the live position inside the Signal K process. The flow uses Signal K's embedded client and contains no credentials.
 - Use `http://<server>:<port>/navtex/local/json?mode=areas&area=2&names=SAO%20VICENTE,CADIZ` for a fixed set of named forecast areas. Set the METAREA number and names for your waters.
 
 Existing `/navtex/local/txt` and `/navtex/local/md` URLs use the sibling JSON endpoint with the same query parameters. For this feed, **Warnings for these waters** shows explicit warnings tied to selected named areas. The bulletin reader includes their forecast blocks. Whole-product matches and location-unresolved text are available in Node-RED's feed. Node-RED's retrieval timestamps determine cache freshness, as distinct from the issuing authority's validity period.

@@ -1,0 +1,417 @@
+[
+  {
+    "id": "0bfabc08cf07578d",
+    "type": "tab",
+    "label": "NAVTEX METAREA I II III (embedded)",
+    "disabled": false,
+    "info": "Import into Signal K's embedded Node-RED editor. Keep one NAVTEX tab enabled. This tab polls WMO at startup and hourly. Passage Briefing uses the embedded transport on the loopback redApi URL. The HTTP endpoints are also available to authorized Signal K clients."
+  },
+  {
+    "id": "9e124d50809f6735",
+    "type": "inject",
+    "z": "0bfabc08cf07578d",
+    "name": "Poll hourly / click to refresh",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "3600",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 5,
+    "payload": "",
+    "payloadType": "date",
+    "x": 240,
+    "y": 80,
+    "wires": [
+      [
+        "eb64caf1417212f8"
+      ]
+    ]
+  },
+  {
+    "id": "eb64caf1417212f8",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Areas I, II, III; NAVTEX + EGC",
+    "func": "return [[1,2,3].map(area=>({area,navtexOnly:false,url:'https://wwmiws.wmo.int/index.php/metareas/affiche/'+area,method:'GET'}))];",
+    "outputs": 1,
+    "x": 530,
+    "y": 80,
+    "wires": [
+      [
+        "a4a2bf06d800eb65"
+      ]
+    ]
+  },
+  {
+    "id": "a4a2bf06d800eb65",
+    "type": "http request",
+    "z": "0bfabc08cf07578d",
+    "name": "Fetch WMO area page",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "senderr": false,
+    "headers": [],
+    "x": 780,
+    "y": 80,
+    "wires": [
+      [
+        "97481f7cc9c7b906"
+      ]
+    ]
+  },
+  {
+    "id": "97481f7cc9c7b906",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Discover current bulletin downloads",
+    "func": "// WMO adapter: discover the current URLs rather than fixing a dated URL.\nif (Number(msg.statusCode) !== 200) { node.error('Area page HTTP '+msg.statusCode,msg); return null; }\nconst html = String(msg.payload).replace(/<!--[\\s\\S]*?-->/g,'');\nconst decode = s => s.replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/<[^>]+>/g,'').trim();\nconst pattern = /<a\\b([^>]*?)href=\"javascript:ouvre_popup\\('([^']+\\/bulletin\\/([A-Z0-9_]+)\\/(\\d+))'\\)\"([^>]*)>([\\s\\S]*?)<\\/a>/g;\nconst jobs = []; const seen = new Set(); let m;\nwhile ((m = pattern.exec(html))) {\n  const kind = /bullnavtex/.test(m[1]+m[5]) ? 'NAVTEX' : 'EGC';\n  if (msg.navtexOnly && kind !== 'NAVTEX') continue;\n  const url = m[2].replace('/bulletin/','/bulletin_download/');\n  if (!/^https:\\/\\/wwmiws\\.wmo\\.int\\//.test(url) || seen.has(url)) continue;\n  seen.add(url);\n  jobs.push({url, method:'GET', area:msg.area, product:m[3], kind,\n    title:decode(m[6]), publicationId:m[4], pageUrl:msg.url});\n}\nif (!jobs.length) { node.error('No bulletin links found for area '+msg.area+'; check WMO page layout/availability',msg); return null; }\nconst pages=flow.get('navtexPages')||{};\npages[msg.area]={area:msg.area,url:msg.url,lastSuccessAt:new Date().toISOString(),discoveredProducts:jobs.map(j=>j.product)};\nflow.set('navtexPages',pages);\nreturn [jobs];",
+    "outputs": 1,
+    "x": 340,
+    "y": 160,
+    "wires": [
+      [
+        "c59fb8bc0767a0e8"
+      ]
+    ]
+  },
+  {
+    "id": "c59fb8bc0767a0e8",
+    "type": "delay",
+    "z": "0bfabc08cf07578d",
+    "name": "One download per second",
+    "pauseType": "rate",
+    "timeout": "1",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1,
+    "x": 650,
+    "y": 160,
+    "wires": [
+      [
+        "813dbd44274ed401"
+      ]
+    ]
+  },
+  {
+    "id": "813dbd44274ed401",
+    "type": "http request",
+    "z": "0bfabc08cf07578d",
+    "name": "Download original bulletin text",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "senderr": false,
+    "headers": [],
+    "x": 950,
+    "y": 160,
+    "wires": [
+      [
+        "5028b47ee6c30769"
+      ]
+    ]
+  },
+  {
+    "id": "5028b47ee6c30769",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Extract bulletins from text or HTML",
+    "func": "// Outputs: complete bulletin messages; incomplete/unrecognised input diagnostics.\n// Connect text/HTML payloads here, with optional msg.area (1, 2 or 3).\nif (msg.statusCode != null && Number(msg.statusCode) !== 200) {\n    node.error('Bulletin HTTP '+msg.statusCode+' '+(msg.url||''),msg); return null;\n}\nif (typeof msg.payload !== 'string' && !Buffer.isBuffer(msg.payload)) {\n    node.error('Expected a text or HTML payload',msg); return null;\n}\nconst raw=String(msg.payload).replace(/^\\uFEFF/,'').replace(/\\r\\n?/g,'\\n');\nconst diagnostics=[];\nconst diagnostic=(reason,text)=>diagnostics.push({payload:{reason,text},topic:'navtex/incomplete'});\nconst decode=s=>s.replace(/&(#x[0-9a-f]+|#\\d+|amp|lt|gt|quot|apos|nbsp);/gi,(whole,e)=>{\n    if(e[0]==='#') { const n=e[1].toLowerCase()==='x'?parseInt(e.slice(2),16):parseInt(e.slice(1),10); return n>0&&n<=0x10ffff?String.fromCodePoint(n):whole; }\n    return {amp:'&',lt:'<',gt:'>',quot:'\"',apos:\"'\",nbsp:' '}[e.toLowerCase()];\n});\nlet cleaned=raw.replace(/<!--[\\s\\S]*?(?:-->|$)/g,'')\n    .replace(/<(script|style|head|nav|navigation)\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)/gi,'');\n// A container can also wrap legitimate content: trim only after a bulletinset starts.\nconst start=cleaned.search(/<h1\\b[^>]*>\\s*METAREA\\s+[123IV]+\\s+bulletinset/i);\nif(start>=0) {\n    if(cleaned.slice(0,start).trim()) diagnostic('Unassigned fragments before bulletinset; excluded',cleaned.slice(0,start));\n    cleaned=cleaned.slice(start);\n    cleaned=cleaned.split(/<div\\b[^>]*class\\s*=\\s*[\"']container[\"'][^>]*>/i)[0];\n}\nconst globalArea=(cleaned.match(/METAREA\\s+(III|II|I|[123])\\s+bulletinset/i)||[])[1];\nconst areaNumber=v=>({I:1,II:2,III:3}[String(v).toUpperCase()]||Number(v));\nconst html=/<\\/?(?:p|pre|html|body|h[1-6]|div|hr|br)\\b/i.test(cleaned);\nif(html) cleaned=cleaned.replace(/<hr\\b[^>]*>/gi,'\\n\\n---\\n\\n')\n    .replace(/<br\\b[^>]*>|<\\/?(?:p|pre|div|h[1-6]|section|article|li|tr)\\b[^>]*>/gi,'\\n')\n    .replace(/<[^>]*>/g,'');\ncleaned=decode(cleaned).replace(/[ \\t]+\\n/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim();\n// Split on actual WMO abbreviated headings; never on hazard keywords.\nconst headers=[...cleaned.matchAll(/^([A-Z]{4}\\d{2})[ _]([A-Z]{4})[ \\t]+(\\d{6})Z?(?:[ \\t]+[A-Z]{3})?[ \\t]*$/gm)];\nif(!headers.length) {\n    diagnostic('No complete WMO bulletin heading found; excluded',cleaned);\n    node.warn('Input excluded: no WMO heading'); return [null,diagnostics];\n}\nconst messages=[];\nconst distinctProducts=new Set(headers.map(h=>h[1]+'_'+h[2]));\nfor(let i=0;i<headers.length;i++) {\n    const h=headers[i]; let text=cleaned.slice(h.index,i+1<headers.length?headers[i+1].index:undefined).trim();\n    // Labels between <hr> separators belong to the following bulletin.\n    text=text.split(/\\n\\s*---\\s*\\n/)[0].trim();\n    // WWMIWS can prepend its own heading before the issuer's original\n    // heading (even with a different minute). It is an envelope only\n    // when nothing follows it before another heading of the same product.\n    const body=text.slice(h[0].trimEnd().length).trim();\n    const next=headers[i+1];\n    if(!body && next && h[1]===next[1] && h[2]===next[2]) continue;\n    const area=areaNumber((text.match(/METAREA\\s+(III|II|I|[123])\\b/i)||[])[1]||globalArea||msg.area);\n    if(![1,2,3].includes(area)||!body||/NOT AVAILABLE/i.test(text)) {\n        diagnostic('Missing area or bulletin body; excluded',text); continue;\n    }\n    messages.push({...msg,statusCode:200,area,product:h[1]+'_'+h[2],\n        kind:msg.kind||'Unspecified',title:msg.title||text.split('\\n').map(s=>s.trim()).filter(Boolean)[1],\n        payload:text,originalRaw:raw,publicationId:distinctProducts.size===1?(msg.publicationId||''):'',\n        url:msg.url||msg.sourceUrl||'manual-input'});\n}\nif(headers[0].index>0 && start<0) diagnostic('Unassigned prefix excluded',cleaned.slice(0,headers[0].index));\nreturn [messages,diagnostics];\n",
+    "outputs": 2,
+    "x": 340,
+    "y": 240,
+    "wires": [
+      [
+        "a97c4d020928c0dc"
+      ],
+      [
+        "08b1cca202501216"
+      ]
+    ]
+  },
+  {
+    "id": "a97c4d020928c0dc",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Keep area and forecast together",
+    "func": "// WMO wraps physical lines in separate paragraphs. Rebuild named-area blocks\n// before Passage Briefing filters by paragraph. Keep wording and word order.\nconst names = new Set((\n 'VIKING|NORTH UTSIRE|SOUTH UTSIRE|FORTIES|CROMARTY|FORTH|TYNE|DOGGER|FISHER|GERMAN BIGHT|HUMBER|THAMES|DOVER|WIGHT|PORTLAND|PLYMOUTH|BISCAY|TRAFALGAR|FITZROY|SOLE|LUNDY|FASTNET|IRISH SEA|SHANNON|ROCKALL|MALIN|HEBRIDES|BAILEY|FAIR ISLE|FAEROES|SOUTHEAST ICELAND|NORTH ICELAND|NORWEGIAN BASIN|DENMARK STRAIT|IRMINGER|SOUTH ICELAND|NORTHWESTERN SECTION|NORTHEASTERN SECTION|WEST CENTRAL SECTION|EAST CENTRAL SECTION|SOUTHWESTERN SECTION|SOUTHEASTERN SECTION|EAST NORTHERN SECTION|WEST NORTHERN SECTION|EAST SOUTHERN SECTION|WEST SOUTHERN SECTION|'+\n 'FARADAY|ROMEO|ALTAIR|ACORES|CHARCOT|JOSEPHINE|IRVING|MADEIRA|PAZENN|IROISE|YEU|ROCHEBONNE|CANTABRICO|FINISTERRE|PORTO|SAO VICENTE|CADIZ|GIBRALTAR STRAIT|CASABLANCA|AGADIR|TARFAYA|CANARIAS|CAPE VERDE|CAP BLANC|CAP TIMIRIS|SIERRA LEONE|GULF OF GUINEA|POINTE NOIRE|'+\n 'NORTH ADRIATIC|CENTRAL ADRIATIC|SOUTH ADRIATIC|BOOT|MELITA|GABES|SIDRA|NORTH IONIO|SOUTH IONIO|PATRAIKOS|KORINTHIAKOS|KITHIRA SEA|SOUTHWEST KRITIKO|SOUTHEAST KRITIKO IERAPETRA|TAURUS|DELTA|CRUSADE|KASTELLORIZO SEA|RODOS SEA|KARPATHIO|WEST KRITIKO|EAST KRITIKO|SOUTHWEST AEGEAN|SOUTHEAST AEGEAN IKARIO|SAMOS SEA|SARONIKOS|SOUTH EVVOIKOS|KAFIREAS STRAIT|CENTRAL AEGEAN|NORTHWEST AEGEAN|NORTHEAST AEGEAN|THRAKIKO|THERMAIKOS|MARMARA|WEST BLACK SEA|EAST BLACK SEA|EAST OF CABRERA|WEST OF CABRERA|BALEARES|MINORQUE|LION|PROVENCE|LIGURE|CORSE|SARDAIGNE|MADDALENA|ELBE|ALBORAN|PALOS|ALGER|ALGERIA|ANNABA|TUNISIE|CARBONARA|LIPARI|CIRCEO'\n).split('|'));\nnames.add('METEOR');\nconst isArea = line => {\n    const key=line.toUpperCase().replace(/[.:]$/,'').trim();\n    if(names.has(key)) return true;\n    const parts=key.split(/,\\s*|\\s+AND\\s+/).filter(Boolean);\n    if(parts.length>1 && parts.every(p=>names.has(p))) return true;\n    // UK Shipping Forecast headings list several names with spaces only.\n    const words=key.split(/\\s+/), reachable=new Set([0]);\n    for(let i=0;i<words.length;i++) if(reachable.has(i)) {\n        for(let j=i+1;j<=words.length;j++) if(names.has(words.slice(i,j).join(' '))) reachable.add(j);\n    }\n    return reachable.has(words.length);\n};\nconst section = line => /^(?:PART\\s+\\d+\\b|GENERAL SYNOPSIS\\b|OUTLOOK\\b|FORECAST (?:UP TO|FOR|VALID)\\b|WARNING NR\\b|STORM WARNING$|GALE WARNING$)/i.test(line);\nconst lines=String(msg.payload).split(/\\r?\\n/).map(s=>s.trim()).filter(Boolean);\nconst blocks=[];let current=[];\nconst flush=()=>{if(current.length)blocks.push(current.join(' '));current=[];};\nfor(let i=0;i<lines.length;i++) {\n    const line=lines[i];\n    if(i===0 && /^[A-Z]{4}\\d{2}\\s+[A-Z]{4}\\s+\\d{6}/.test(line)) {flush();blocks.push(line);continue;}\n    if(isArea(line)||section(line)) flush();\n    current.push(line);\n}\nflush();\nmsg.extractedText=msg.payload;\nmsg.payload=blocks.join('\\n\\n');\nmsg.paragraphFormatVersion=3;\nreturn msg;\n",
+    "outputs": 1,
+    "x": 670,
+    "y": 220,
+    "wires": [
+      [
+        "7a80b401f218f0c9"
+      ]
+    ]
+  },
+  {
+    "id": "28cd7e8e44703b22",
+    "type": "link in",
+    "z": "0bfabc08cf07578d",
+    "name": "Text / HTML input: wire payload here",
+    "links": [],
+    "x": 115,
+    "y": 240,
+    "wires": [
+      [
+        "5028b47ee6c30769"
+      ]
+    ]
+  },
+  {
+    "id": "08b1cca202501216",
+    "type": "debug",
+    "z": "0bfabc08cf07578d",
+    "name": "Incomplete fragments (excluded)",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 680,
+    "y": 260,
+    "wires": []
+  },
+  {
+    "id": "7a80b401f218f0c9",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Preserve text; render Markdown; cache",
+    "func": "if (Number(msg.statusCode) !== 200) { node.error('Bulletin HTTP '+msg.statusCode+' '+msg.url,msg); return null; }\nconst raw = String(msg.payload);\nconst text = raw.replace(/^\\uFEFF/,'').replace(/\\r\\n?/g,'\\n').trim();\nif (text.length < 20 || /<(?:!doctype|html|body)\\b/i.test(text) || /NOT AVAILABLE/i.test(text)) {\n  node.error('Rejected missing/HTML bulletin '+msg.url,msg); return null;\n}\nconst key = msg.area+':'+msg.product;\nconst cache = flow.get('navtexCache') || {};\nconst previous = cache[key];\n// Publication IDs sort by portal receipt time. Do not let a late old response replace a new one.\nif (previous && previous.publicationId > msg.publicationId) return null;\nconst now = new Date().toISOString();\nconst changed = !previous || previous.text !== text;\nconst fence = '~'.repeat(Math.max(3,...(text.match(/~+/g)||[]).map(s=>s.length+1)));\nconst entry = {area:msg.area, product:msg.product, kind:msg.kind, title:msg.title,\n  sourceUrl:msg.url, pageUrl:msg.pageUrl, publicationId:msg.publicationId,\n  firstSeenAt:changed?now:previous.firstSeenAt, lastCheckedAt:now,\n  raw:msg.originalRaw || raw, text, extractedText:msg.extractedText || text, paragraphFormatVersion:msg.paragraphFormatVersion || 1,\n  markdown:'## METAREA '+({1:'I',2:'II',3:'III'}[msg.area])+' — '+msg.title+'\\n\\n'+\n    'Transport: '+msg.kind+'  \\nSource: '+msg.url+'\\n\\n'+fence+'text\\n'+text+'\\n'+fence+'\\n'};\ncache[key] = entry; flow.set('navtexCache',cache);\nnode.status({fill:'green',shape:'dot',text:Object.keys(cache).length+' products cached'});\nif (!changed) return null;\nmsg.payload = entry; return msg;",
+    "outputs": 1,
+    "x": 1020,
+    "y": 220,
+    "wires": [
+      [
+        "a371bf7b3b4dbc9d"
+      ]
+    ]
+  },
+  {
+    "id": "a371bf7b3b4dbc9d",
+    "type": "debug",
+    "z": "0bfabc08cf07578d",
+    "name": "Changed bulletins",
+    "active": false,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 1330,
+    "y": 220,
+    "wires": []
+  },
+  {
+    "id": "5894e1f596462b19",
+    "type": "http in",
+    "z": "0bfabc08cf07578d",
+    "name": "GET /navtex/metarea/:area/:format",
+    "url": "/navtex/metarea/:area/:format",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 240,
+    "y": 340,
+    "wires": [
+      [
+        "58cd32e5d21cb703"
+      ]
+    ]
+  },
+  {
+    "id": "58cd32e5d21cb703",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Serve txt / md / json",
+    "func": "const area = Number(msg.req.params.area);\nconst format = msg.req.params.format;\nconst cache = flow.get('navtexCache') || {};\nconst entries = Object.values(cache).filter(e=>e.area===area).sort((a,b)=>a.product.localeCompare(b.product));\nconst fresh = entries.filter(e=>e.paragraphFormatVersion===3 && Date.now()-Date.parse(e.lastCheckedAt)<24*3600000);\nmsg.headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-NAVTEX-Format':'3'};\nif (![1,2,3].includes(area) || !['txt','md','json','status'].includes(format)) {\n  msg.statusCode=404; msg.payload='Unknown area or format'; return msg;\n}\n// JSON remains available for diagnosis, including retained old entries.\nif (format==='status') {\n  const page=(flow.get('navtexPages')||{})[area]||null;\n  const served=new Set(fresh.map(e=>e.product));\n  msg.headers['Content-Type']='application/json; charset=utf-8';\n  msg.payload=JSON.stringify({formatVersion:3,area,page,servedCount:fresh.length,\n    excludedCount:entries.length-fresh.length,\n    missingOrExcludedProducts:(page?.discoveredProducts||[]).filter(p=>!served.has(p)),\n    products:entries.map(e=>({product:e.product,title:e.title,lastCheckedAt:e.lastCheckedAt,formatVersion:e.paragraphFormatVersion,served:served.has(e.product),containsHtml:/<(?:html|body|p|style|meta)\\b/i.test(e.text)}))},null,2);\n} else if (format==='json') {\n  msg.headers['Content-Type']='application/json; charset=utf-8';\n  const page=(flow.get('navtexPages')||{})[area]||null;\n  msg.payload=JSON.stringify({formatVersion:3,area,page,servedCount:fresh.length,excludedCount:entries.length-fresh.length,freshnessPolicy:'last successful download within 24h; not a validity assessment',entries},null,2);\n} else if (!fresh.length) {\n  msg.statusCode=503; msg.payload='No recently retrieved bulletins for this area';\n} else {\n  msg.headers['Content-Type']=format==='md'?'text/markdown; charset=utf-8':'text/plain; charset=utf-8';\n  msg.payload=fresh.map(e=>format==='md'?e.markdown:e.text).join('\\n\\n');\n  msg.headers['X-Bulletin-Count']=String(fresh.length);\n  msg.headers['X-Retained-Old-Count']=String(entries.length-fresh.length);\n}\nreturn msg;",
+    "outputs": 1,
+    "x": 540,
+    "y": 340,
+    "wires": [
+      [
+        "4c6b2936387e65d5"
+      ]
+    ]
+  },
+  {
+    "id": "4c6b2936387e65d5",
+    "type": "http response",
+    "z": "0bfabc08cf07578d",
+    "name": "Bulletin feed",
+    "statusCode": "",
+    "headers": {},
+    "x": 970,
+    "y": 360,
+    "wires": []
+  },
+  {
+    "id": "2266baede811e498",
+    "type": "catch",
+    "z": "0bfabc08cf07578d",
+    "name": "Fetch and parse errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 200,
+    "y": 640,
+    "wires": [
+      [
+        "71cee198d7e7e6e2"
+      ]
+    ]
+  },
+  {
+    "id": "71cee198d7e7e6e2",
+    "type": "debug",
+    "z": "0bfabc08cf07578d",
+    "name": "NAVTEX errors",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 480,
+    "y": 640,
+    "wires": []
+  },
+  {
+    "id": "52397628c8401e55",
+    "type": "link in",
+    "z": "0bfabc08cf07578d",
+    "name": "Live navigation.position input",
+    "links": [],
+    "x": 100,
+    "y": 520,
+    "wires": [
+      [
+        "4293cf4c00893f9a"
+      ]
+    ]
+  },
+  {
+    "id": "4293cf4c00893f9a",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Cache live vessel position",
+    "func": "\n  // Flattened Signal K subscription messages identify their path in topic.\n  // Do not allow an energy-predictor protection position to drive this feed.\n  if(msg.topic && !['navigation.position','vessels.self.navigation.position'].includes(msg.topic))return null;\n  // Receive text from HTTP; parse here so HTML/login/errors are diagnosed.\n  if(msg.statusCode!=null) {\n    const preview=String(typeof msg.payload==='string'?msg.payload:JSON.stringify(msg.payload)).replace(/\\s+/g,' ').slice(0,180);\n    const type=msg.headers?.['content-type']||'unknown content type';\n    const problem=reason=>{const detail=reason+'; URL '+(msg.responseUrl||msg.url||'unknown')+'; HTTP '+msg.statusCode+'; '+type+'; response: '+preview;node.status({fill:'yellow',shape:'ring',text:reason});node.warn(detail);return null;};\n    if(Number(msg.statusCode)!==200)return problem('Position request failed');\n    if(typeof msg.payload==='string') {\n      try {msg.payload=JSON.parse(msg.payload.replace(/^\\uFEFF/,''));}\n      catch {return problem('Position response is not JSON (check Signal K URL/authentication)');}\n    }\n  } else if(typeof msg.payload==='string') {\n    try {msg.payload=JSON.parse(msg.payload);}catch {node.warn('Position input must contain JSON or a position object');return null;}\n  }\n  const p = msg.position || msg.payload?.value || msg.payload;\n  const lat = p?.latitude ?? p?.lat;\n  const lon = p?.longitude ?? p?.lon;\n  if(msg.statusCode!=null && Number(msg.statusCode)!==200){node.status({fill:'yellow',shape:'ring',text:'Position HTTP '+msg.statusCode});return null;}\n  const stamp = msg.timestamp || msg.payload?.timestamp || p?.timestamp;\n  const t = stamp ? Date.parse(stamp) : Date.now();\n  if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat)>90 || Math.abs(lon)>180 || !Number.isFinite(t) || t>Date.now()+60000) {\n    node.error('Expected navigation.position: {latitude, longitude}, optionally msg.timestamp',msg); return null;\n  }\n  const old=flow.get('navtexPosition');\n  if(old && Date.parse(old.timestamp)>t) return null;\n  flow.set('navtexPosition',{lat,lon,timestamp:new Date(t).toISOString()});\n  node.status({fill:'green',shape:'dot',text:lat.toFixed(3)+', '+lon.toFixed(3)});\n  return null;\n",
+    "outputs": 1,
+    "x": 360,
+    "y": 520,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "02cf2bb9f7f2790a",
+    "type": "link in",
+    "z": "0bfabc08cf07578d",
+    "name": "Optional verified GeoJSON coverage input",
+    "links": [],
+    "x": 100,
+    "y": 580,
+    "wires": [
+      [
+        "41fe7eb92c4dd09e"
+      ]
+    ]
+  },
+  {
+    "id": "41fe7eb92c4dd09e",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Install coverage catalogue",
+    "func": "\n  const c=msg.payload;\n  if(c?.type!=='FeatureCollection'||!Array.isArray(c.features)) {node.error('Expected GeoJSON FeatureCollection',msg);return null;}\n  const coord=p=>Array.isArray(p)&&p.length>=2&&p.slice(0,2).every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<=90;\n  const ring=r=>Array.isArray(r)&&r.length>=4&&r.every(coord)&&r[0][0]===r.at(-1)[0]&&r[0][1]===r.at(-1)[1];\n  const poly=p=>Array.isArray(p)&&p.length>0&&p.every(ring);\n  for(const f of c.features) {\n    const p=f.properties,g=f.geometry;\n    if(!p||![1,2,3].includes(p.area)||!p.sourceUrl||(!p.product&&!p.name)||!g||!(g.type==='Polygon'?poly(g.coordinates):g.type==='MultiPolygon'&&g.coordinates.length>0&&g.coordinates.every(poly))) {\n      node.error('Every coverage feature needs area 1/2/3, sourceUrl, product or name, and valid closed Polygon/MultiPolygon rings',msg);return null;\n    }\n  }\n  flow.set('navtexCoverage',c);node.status({fill:'green',shape:'dot',text:c.features.length+' coverage features'});return null;\n",
+    "outputs": 1,
+    "x": 370,
+    "y": 580,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "08ffd17bb70e8dff",
+    "type": "http in",
+    "z": "0bfabc08cf07578d",
+    "name": "GET /navtex/local/:format",
+    "url": "/navtex/local/:format",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 210,
+    "y": 400,
+    "wires": [
+      [
+        "dc5c74413b7d2a50"
+      ]
+    ]
+  },
+  {
+    "id": "dc5c74413b7d2a50",
+    "type": "function",
+    "z": "0bfabc08cf07578d",
+    "name": "Named areas / newest editions / live position",
+    "func": "const app = global.get(\"app\");\nconst request = { msg, nodeId: node.id };\napp?.emit(\"passage-briefing:embedded-navtex\", request);\nif (request.result) return request.result;\nmsg.statusCode = 503;\nmsg.headers = { \"Content-Type\": \"application/json; charset=utf-8\", \"Cache-Control\": \"no-store\" };\nmsg.payload = { error: \"Embedded NAVTEX selector is unavailable.\" };\nreturn msg;",
+    "outputs": 1,
+    "x": 610,
+    "y": 400,
+    "wires": [
+      [
+        "4c6b2936387e65d5"
+      ]
+    ],
+    "initialize": "const app = global.get(\"app\");\nif (!app || typeof app.on !== \"function\") {\n    node.error(\"Open this flow in Signal K's embedded Node-RED.\");\n    return;\n}\nconst event = \"passage-briefing:embedded-navtex\";\nconst key = Symbol.for(event + \":\" + node.id);\nconst selectBulletins = (msg) => {\nfunction parseAreaBlocks(text, areaNames) {\n  const canonical=s=>String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toUpperCase().replace(/S\\.\\s*VICENTE/g,'SAO VICENTE').replace(/[.:]/g,' ').replace(/\\s+/g,' ').trim();\n  const names=[...new Set(areaNames.map(canonical))].sort((a,b)=>b.length-a.length);\n  const aliases=[...names,'S.VICENTE','S. VICENTE','S VICENTE','SÃO VICENTE'];\n  const esc=s=>s.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&');\n  const namePattern=aliases.sort((a,b)=>b.length-a.length).map(esc).join('|');\n  const named=new RegExp('(?:'+namePattern+')','iy');\n  const input=String(text).replace(/\\r\\n?/g,'\\n');\n  const starts=[];\n  // Headings require a full known-name list followed by ':'/'.', or a whole line.\n  // Never split an ordinary prose mention such as 'gale over SAO VICENTE'.\n  const pattern=new RegExp('(^|[\\\\n\\\\s])((?:\\\\d{1,2}\\\\s*-\\\\s*)?(?:'+namePattern+')(?:\\\\s*(?:,|\\\\bAND\\\\b)\\\\s*(?:'+namePattern+'))*\\\\s*[:.]|(?:'+namePattern+')(?:\\\\s+(?:'+namePattern+'))*\\\\s*(?=\\\\n|$))','gim');\n  let m;\n  while((m=pattern.exec(input))) {\n    const at=m.index+m[1].length,heading=m[2].trim();\n    // Reject sentence-internal headings except explicit colon or numbered forms.\n    const lineStart=input.lastIndexOf('\\n',at-1)+1;\n    const inline=at>lineStart&&input.slice(lineStart,at).trim().length>0;\n    if(inline&&!/:$/.test(heading)&&!/^\\d+\\s*-/.test(heading))continue;\n    let rest=heading.replace(/^\\d+\\s*-\\s*/,'').replace(/[.:]$/,'').trim();const areas=[];\n    while(rest){named.lastIndex=0;const hit=named.exec(rest);if(!hit)break;areas.push(canonical(hit[0]));rest=rest.slice(hit[0].length).replace(/^[,\\s]+/,'').replace(/^AND\\s+/i,'');}\n    if(areas.length&&rest==='')starts.push({at,heading,areas:[...new Set(areas)]});\n  }\n  const blocks=[];let prefix=input.slice(0,starts[0]?.at??input.length).trim();\n  for(let i=0;i<starts.length;i++){\n    let body=input.slice(starts[i].at,starts[i+1]?.at??input.length).trim();\n    // An outlook/synopsis/footer after an area is context, never owned by that area.\n    const end=body.search(/\\n\\s*(?:PART\\s+[12456]\\b|OUTLOOK\\b|GENERAL SYNOPSIS\\b|FORECASTERS?:|METEOROLOGISTA:|SOURCE:)/i);\n    if(end>=0)body=body.slice(0,end).trim();\n    blocks.push({...starts[i],text:body});\n  }\n  return {prefix,blocks};\n}\nfunction dedupeEditions(entries) {\n  const family=p=>({FQNT50_LFPW:'FQNT5X_LFPW',FQNT52_LFPW:'FQNT5X_LFPW',FQNT51_LFPW:'FQNT5NAV_LFPW',FQNT53_LFPW:'FQNT5NAV_LFPW'}[p]||p);\n  const issue=e=>{\n    const h=String(e.text).match(/^[A-Z]{4}\\d{2}\\s+[A-Z]{4}\\s+(\\d{2})(\\d{2})(\\d{2})/);\n    const base=Date.parse(e.lastCheckedAt);if(!h||!Number.isFinite(base))return base||0;\n    let best=null;for(const offset of [-1,0,1]){const d=new Date(base);d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+offset);const month=d.getUTCMonth();d.setUTCDate(+h[1]);d.setUTCHours(+h[2],+h[3],0,0);if(d.getUTCMonth()!==month)continue;const t=+d;if(best==null||Math.abs(t-base)<Math.abs(best-base))best=t;}return best??base;\n  };\n  const latest=new Map();for(const e of entries){const key=e.area+':'+family(e.product);const old=latest.get(key);if(!old||issue(e)>issue(old)||(issue(e)===issue(old)&&String(e.publicationId||'')>String(old.publicationId||'')))latest.set(key,e);}\n  return [...latest.values()];\n}\nfunction declaredProductCoverage(text) {\n  // Only an explicit product-coverage declaration is accepted. Synoptic\n  // fronts, storm centres and transmitter coordinates are NOT coverage.\n  const s=String(text).replace(/\\s+/g,' ');\n  const m=s.match(/(?:SHIPPING\\s+)?FOR THE ATLANTIC ZONES LIMITED BY MERIDIANS?\\s+(\\d+(?:\\.\\d+)?)\\s*([EW])\\s*[-–]\\s*(\\d+(?:\\.\\d+)?)\\s*([EW])\\s+AND BY PARALLELS\\s+(\\d+(?:\\.\\d+)?)\\s*([NS])\\s*[-–]\\s*(\\d+(?:\\.\\d+)?)\\s*([NS])/i);\n  if(!m)return null;\n  const signed=(v,h)=>Number(v)*(/[WS]/i.test(h)?-1:1);\n  const lon=[signed(m[1],m[2]),signed(m[3],m[4])].sort((a,b)=>a-b);\n  const lat=[signed(m[5],m[6]),signed(m[7],m[8])].sort((a,b)=>a-b);\n  if(lon.some(x=>Math.abs(x)>180)||lat.some(x=>Math.abs(x)>90)||lon[0]===lon[1]||lat[0]===lat[1]||lon[1]-lon[0]>180)return null;\n  return {type:'Polygon',coordinates:[[[lon[0],lat[0]],[lon[1],lat[0]],[lon[1],lat[1]],[lon[0],lat[1]],[lon[0],lat[0]]]],declaration:m[0]};\n}\nfunction screeningAreas() {\n  const rows=[\n    [2,'SAO VICENTE',[-12,35,-7,40]], [2,'CADIZ',[-9,35,-5.5,37.5]],\n    [2,'GIBRALTAR STRAIT',[-6.5,35,-4.5,36.5]], [2,'PORTO',[-12,40,-8,42.5]],\n    [2,'FINISTERRE',[-14,41,-7,45]], [2,'CHARCOT',[-22,40,-12,45]],\n    [2,'JOSEPHINE',[-22,35,-12,40]], [2,'CASABLANCA',[-13,32,-6,36]],\n    [2,'AGADIR',[-14,29,-9,32]], [2,'TARFAYA',[-14,27,-11,30]],\n    [2,'CANTABRICO',[-8,43,-1,46.5]], [2,'ROCHEBONNE',[-8,45,-1,47]],\n    [2,'YEU',[-8,46,-1,48]], [2,'IROISE',[-10,47,-3,49]],\n    [2,'PAZENN',[-16,45,-7,49]], [2,'ROMEO',[-22,45,-12,48.5]],\n    [2,'FARADAY',[-35,45,-22,48.5]], [2,'ALTAIR',[-35,40,-22,45]],\n    [2,'ACORES',[-35,35,-22,40]], [2,'IRVING',[-35,30,-22,35]],\n    [2,'MADEIRA',[-22,30,-13,35]], [2,'METEOR',[-35,25,-22,30]],\n    [2,'CANARIAS',[-22,25,-13,30]], [2,'CAPE VERDE',[-35,15,-17,25]],\n    [2,'CAP BLANC',[-20,19,-16,25]], [2,'CAP TIMIRIS',[-20,15,-16,20]],\n    [2,'SIERRA LEONE',[-25,7,-10,15]], [2,'GULF OF GUINEA',[-10,-6,10,7]],\n    [2,'POINTE NOIRE',[-1,-6,15,7]],\n    [3,'ALBORAN',[-5.7,35,-1,37]], [3,'PALOS',[-2,35,2,39]],\n    [3,'ALGER',[-1,35,5,38]], [3,'ALGERIA',[-1,35,5,38]],\n    [3,'WEST OF CABRERA',[0,37,3,40]], [3,'EAST OF CABRERA',[2,37,6,40]],\n    [3,'BALEARES',[-1,38,4,42]], [3,'MINORQUE',[3,39,6,42]],\n    [3,'LION',[2,41,6,44]], [3,'PROVENCE',[4,41,8,44]],\n    [3,'LIGURE',[7,42,11,45]], [3,'CORSE',[7,40,10,43.5]],\n    [3,'SARDAIGNE',[5,37,10,42]], [3,'MADDALENA',[8,40,11,42]],\n    [3,'ELBE',[9,41,12,43.5]], [3,'ANNABA',[5,36,10,39]],\n    [3,'TUNISIE',[8,34,13,38]], [3,'CARBONARA',[9,37,13,40]],\n    [3,'LIPARI',[11,37,16,40]], [3,'CIRCEO',[11,39,15,42]],\n    [3,'NORTH ADRIATIC',[12,43,16,46]], [3,'CENTRAL ADRIATIC',[13,41,18,44]],\n    [3,'SOUTH ADRIATIC',[16,39,20,42]], [3,'BOOT',[15,35,20,40]],\n    [3,'MELITA',[11,33,16,37]], [3,'GABES',[9,32,13,35]],\n    [3,'SIDRA',[13,30,21,35]], [3,'NORTH IONIO',[18,37,22,41]],\n    [3,'SOUTH IONIO',[18,34,23,38]]\n  ];\n  return rows.map(([area,name,b])=>({type:'Feature',properties:{area,name,approximate:true,sourceUrl:'https://meteofrance.fr/publications/nos-collections/guides-pratiques/guide-marine',boundaryStatus:'Hand-authored coarse screening envelope; NOT an official forecast-area polygon'},geometry:{type:'Polygon',coordinates:[[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]],[b[0],b[1]]]]}}));\n}\nconst AREA_NAMES=[\"VIKING\",\"NORTH UTSIRE\",\"SOUTH UTSIRE\",\"FORTIES\",\"CROMARTY\",\"FORTH\",\"TYNE\",\"DOGGER\",\"FISHER\",\"GERMAN BIGHT\",\"HUMBER\",\"THAMES\",\"DOVER\",\"WIGHT\",\"PORTLAND\",\"PLYMOUTH\",\"BISCAY\",\"TRAFALGAR\",\"FITZROY\",\"SOLE\",\"LUNDY\",\"FASTNET\",\"IRISH SEA\",\"SHANNON\",\"ROCKALL\",\"MALIN\",\"HEBRIDES\",\"BAILEY\",\"FAIR ISLE\",\"FAEROES\",\"SOUTHEAST ICELAND\",\"NORTH ICELAND\",\"NORWEGIAN BASIN\",\"DENMARK STRAIT\",\"IRMINGER\",\"SOUTH ICELAND\",\"NORTHWESTERN SECTION\",\"NORTHEASTERN SECTION\",\"WEST CENTRAL SECTION\",\"EAST CENTRAL SECTION\",\"SOUTHWESTERN SECTION\",\"SOUTHEASTERN SECTION\",\"EAST NORTHERN SECTION\",\"WEST NORTHERN SECTION\",\"EAST SOUTHERN SECTION\",\"WEST SOUTHERN SECTION\",\"FARADAY\",\"ROMEO\",\"ALTAIR\",\"ACORES\",\"CHARCOT\",\"JOSEPHINE\",\"IRVING\",\"MADEIRA\",\"PAZENN\",\"IROISE\",\"YEU\",\"ROCHEBONNE\",\"CANTABRICO\",\"FINISTERRE\",\"PORTO\",\"SAO VICENTE\",\"CADIZ\",\"GIBRALTAR STRAIT\",\"CASABLANCA\",\"AGADIR\",\"TARFAYA\",\"CANARIAS\",\"CAPE VERDE\",\"CAP BLANC\",\"CAP TIMIRIS\",\"SIERRA LEONE\",\"GULF OF GUINEA\",\"POINTE NOIRE\",\"NORTH ADRIATIC\",\"CENTRAL ADRIATIC\",\"SOUTH ADRIATIC\",\"BOOT\",\"MELITA\",\"GABES\",\"SIDRA\",\"NORTH IONIO\",\"SOUTH IONIO\",\"PATRAIKOS\",\"KORINTHIAKOS\",\"KITHIRA SEA\",\"SOUTHWEST KRITIKO\",\"SOUTHEAST KRITIKO IERAPETRA\",\"TAURUS\",\"DELTA\",\"CRUSADE\",\"KASTELLORIZO SEA\",\"RODOS SEA\",\"KARPATHIO\",\"WEST KRITIKO\",\"EAST KRITIKO\",\"SOUTHWEST AEGEAN\",\"SOUTHEAST AEGEAN IKARIO\",\"SAMOS SEA\",\"SARONIKOS\",\"SOUTH EVVOIKOS\",\"KAFIREAS STRAIT\",\"CENTRAL AEGEAN\",\"NORTHWEST AEGEAN\",\"NORTHEAST AEGEAN\",\"THRAKIKO\",\"THERMAIKOS\",\"MARMARA\",\"WEST BLACK SEA\",\"EAST BLACK SEA\",\"EAST OF CABRERA\",\"WEST OF CABRERA\",\"BALEARES\",\"MINORQUE\",\"LION\",\"PROVENCE\",\"LIGURE\",\"CORSE\",\"SARDAIGNE\",\"MADDALENA\",\"ELBE\",\"ALBORAN\",\"PALOS\",\"ALGER\",\"ALGERIA\",\"ANNABA\",\"TUNISIE\",\"CARBONARA\",\"LIPARI\",\"CIRCEO\",\"METEOR\"];\n\n  const defaults={mode:'radius',radiusNm:500,maxPositionAgeMinutes:15,manualArea:null};\n  const savedConfig=flow.get('navtexLocalConfig')||{};\n  const config={...defaults,...savedConfig};\n  const query=msg.req.query||{};\n  const format=msg.req.params.format;\n  const mode=query.mode||config.mode;\n  if(query.radiusKm!==undefined&&query.radiusNm!==undefined){msg.statusCode=400;msg.payload='Specify radiusNm OR radiusKm, not both';return msg;}\n  const radiusNm=Number(query.radiusNm??(query.radiusKm!==undefined?Number(query.radiusKm)/1.852:savedConfig.radiusNm??(savedConfig.radiusKm!==undefined?Number(savedConfig.radiusKm)/1.852:500)));\n  const radius=radiusNm*1.852;\n  const manual=query.area!==undefined?Number(query.area):config.manualArea;\n  msg.headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-NAVTEX-Format':'local-5'};\n  const finish=(code,body,json=false)=>{msg.statusCode=code;msg.headers['Content-Type']=json?'application/json; charset=utf-8':'text/plain; charset=utf-8';msg.payload=json?JSON.stringify(body,null,2):body;return msg;};\n  if(!['txt','md','json','status'].includes(format)||!['metarea','radius','areas'].includes(mode)||!Number.isFinite(radius)||radius<=0||radius>5000) return finish(400,'Use txt/md/json/status, mode=areas|metarea|radius, radiusKm >0 and <=5000');\n  if(manual!=null&&![1,2,3].includes(manual)) return finish(400,'Manual area must be 1, 2 or 3');\n  // Passage Briefing can supply its current Signal K position per request.\n  // This is a screening centre only and never overwrites the live cache.\n  let pos = flow.get('navtexPosition');\n  let positionSource = 'live-cache';\n  if (query.position === 'signalk') {\n    const lat = Number(query.lat);\n    const lon = Number(query.lon);\n    if (mode !== 'radius' ||\n        typeof query.lat !== 'string' || !query.lat.trim() ||\n        typeof query.lon !== 'string' || !query.lon.trim() ||\n        !Number.isFinite(lat) || Math.abs(lat) > 90 ||\n        !Number.isFinite(lon) || Math.abs(lon) > 180) {\n      return finish(400, {error:'Signal K position requires radius mode and valid lat/lon coordinates.'}, true);\n    }\n    if (query.positionTime !== undefined && typeof query.positionTime !== 'string') {\n      return finish(400, {error:'Invalid Signal K position timestamp.'}, true);\n    }\n    pos = {lat, lon, timestamp:query.positionTime ?? new Date().toISOString()};\n    positionSource = 'request';\n  }\n  const age=pos?(Date.now()-Date.parse(pos.timestamp))/60000:Infinity;\n  const positionFresh=!!pos&&Number.isFinite(age)&&age>=-1&&age<=config.maxPositionAgeMinutes;\n  const explicitNames=query.names||config.names;\n  let region=query.region||config.region||null;\n  if(!region&&!explicitNames&&positionFresh&&pos.lat>=36&&pos.lat<=40.5&&pos.lon>=-11&&pos.lon<=-6)region='sw-iberia';\n  if(region&&!['sw-iberia'].includes(region))return finish(400,'Unknown region. Supported preset: sw-iberia; otherwise supply names=AREA,AREA');\n  const explicitScope=mode==='areas'&&manual!=null&&(explicitNames||query.region||config.region);\n  if(!positionFresh&&!explicitScope&&(mode!=='metarea'||manual==null)) return finish(503,{error:'Vessel position missing or stale. Connect live position, or use mode=metarea&area=2; for a named selection use area=2&region=sw-iberia.',position:pos||null,positionAgeMinutes:Number.isFinite(age)?age:null},true);\n  // Practical sea-region selector, NOT an authoritative coastline polygon.\n  // Boundary/coastal ambiguity can be overridden explicitly with ?area=.\n  // Only areas I/II/III are fetched by this flow. Northern Norway/XIX is unsupported.\n  function selectArea(p) {\n    if(p.lon>=-5.6&&p.lon<=42&&p.lat>=30&&p.lat<=47.5) return 3;\n    if(p.lon>=-35&&p.lon<=30&&p.lat>=48.45&&p.lat<65) return 1;\n    if(p.lon>=-35&&p.lon< -5.6&&p.lat>=7&&p.lat<48.45) return 2;\n    if(p.lon>=-20&&p.lon< -5.6&&p.lat>=-6&&p.lat<7) return 2;\n    return null;\n  }\n  const area=manual??(positionFresh?selectArea(pos):null);\n  const canonical=s=>String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toUpperCase().replace(/S\\.\\s*VICENTE/g,'SAO VICENTE').replace(/[.:]/g,' ').replace(/\\s+/g,' ').trim();\n  const wanted=explicitNames?String(explicitNames).split(',').map(canonical).filter(Boolean):region==='sw-iberia'?['SAO VICENTE','CADIZ','GIBRALTAR STRAIT','CASABLANCA','PORTO']:[];\n  if(mode==='areas'&&(!wanted.length||area==null))return finish(422,{error:'No named-area preset for this position. Supply area=1|2|3&names=AREA,AREA, or use mode=metarea. No unfiltered fallback.'},true);\n  if(mode==='metarea'&&area==null) return finish(422,{error:'Position is outside the built-in I/II/III selector. Set an explicit area after checking the boundary. No worldwide fallback.',position:pos},true);\n  const all=Object.values(flow.get('navtexCache')||{});\n  const retrieved=all.filter(e=>[3,4].includes(e.paragraphFormatVersion)&&Date.now()-Date.parse(e.lastCheckedAt)>=0&&Date.now()-Date.parse(e.lastCheckedAt)<86400000);\n  const fresh=dedupeEditions(retrieved);\n  const supplied=(flow.get('navtexCoverage')||{}).features||[];\n  const strict=String(query.strict??config.strict??false)==='true'||String(query.strict??config.strict??false)==='1';\n  const catalog=[...supplied,...(strict?[]:screeningAreas().filter(a=>!supplied.some(f=>f.properties.area===a.properties.area&&f.properties.name===a.properties.name)))];\n  const rad=d=>d*Math.PI/180;\n  const hav=(a,b)=>{const dlat=rad(b[1]-a[1]),dlon=rad(b[0]-a[0]);const h=Math.sin(dlat/2)**2+Math.cos(rad(a[1]))*Math.cos(rad(b[1]))*Math.sin(dlon/2)**2;return 6371.0088*2*Math.atan2(Math.sqrt(Math.min(1,h)),Math.sqrt(Math.max(0,1-h)));};\n  const bearing=(a,b)=>Math.atan2(Math.sin(rad(b[0]-a[0]))*Math.cos(rad(b[1])),Math.cos(rad(a[1]))*Math.sin(rad(b[1]))-Math.sin(rad(a[1]))*Math.cos(rad(b[1]))*Math.cos(rad(b[0]-a[0])));\n  function edgeDistance(p,a,b) {\n    const ab=hav(a,b)/6371.0088;if(ab<1e-12)return hav(p,a);\n    const ap=hav(a,p)/6371.0088,delta=bearing(a,p)-bearing(a,b);\n    const along=Math.atan2(Math.sin(ap)*Math.cos(delta),Math.cos(ap));\n    if(along<0||along>ab)return Math.min(hav(p,a),hav(p,b));\n    return Math.abs(Math.asin(Math.max(-1,Math.min(1,Math.sin(ap)*Math.sin(delta)))))*6371.0088;\n  }\n  function inRing(p,r) {let inside=false;for(let i=0,j=r.length-1;i<r.length;j=i++){const a=r[i],b=r[j];if(((a[1]>p[1])!==(b[1]>p[1]))&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;}return inside;}\n  function distance(g) {\n    const p=[pos.lon,pos.lat],polys=g.type==='Polygon'?[g.coordinates]:g.coordinates;\n    let best=Infinity;\n    for(const poly of polys){if(inRing(p,poly[0])&&!poly.slice(1).some(r=>inRing(p,r)))return 0;for(const ring of poly)for(let i=1;i<ring.length;i++)best=Math.min(best,edgeDistance(p,ring[i-1],ring[i]));}return best;\n  }\n  const norm=s=>String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toUpperCase().replace(/[.:]/g,' ').replace(/\\s+/g,' ').trim();\n  const selected=[],unresolved=[];\n  let locatedOutside=0,declaredCoverageProducts=0;\n  for(const e of fresh.sort((a,b)=>(a.area-b.area)||a.product.localeCompare(b.product))) {\n    if(mode==='metarea'){if(e.area===area)selected.push({...e,relevance:{method:'metarea',area}});continue;}\n    if(mode==='areas'){\n      if(e.area!==area)continue;\n      const parsed=parseAreaBlocks(e.extractedText||e.text,AREA_NAMES);\n      const kept=parsed.blocks.filter(b=>b.areas.some(a=>wanted.includes(a)));\n      if(kept.length){\n        const heading=(String(e.text).match(/^[A-Z]{4}\\d{2}\\s+[A-Z]{4}\\s+\\d{6}[^\\n]*/)||[])[0]||e.product;\n        // Keep original issuer/time/validity and warnings in explicitly labelled context.\n        const context=parsed.prefix.replace(heading,'').trim();\n        selected.push({...e,raw:undefined,extractedText:undefined,markdown:undefined,text:heading+(context?'\\n\\nBULLETIN CONTEXT — may mention other waters\\n'+context:'')+'\\n\\n'+kept.map(b=>b.text).join('\\n\\n'),blocks:kept,relevance:{method:'named-area-list',areaNames:wanted,region,spatialPrecision:'named selection; not a measured distance'}});\n      }\n      // Unparsed products remain inspectable, never represented as locally resolved.\n      if(!parsed.blocks.length)unresolved.push({area:e.area,product:e.product,title:e.title,sourceUrl:e.sourceUrl,text:e.text,reason:'No recognized named-area headings'});\n      continue;\n    }\n    const candidates=catalog.filter(f=>f.properties.area===e.area&&(!f.properties.product||f.properties.product===e.product));\n    // A product-only feature declares coverage of the WHOLE product.\n    const whole=candidates.filter(f=>f.properties.product&&!f.properties.name);\n    const declared=declaredProductCoverage(e.extractedText||e.text);\n    const hasNamed=candidates.some(f=>f.properties.name);\n    if(declared&&!whole.length&&!hasNamed){whole.push({geometry:declared,properties:{sourceUrl:e.sourceUrl}});declaredCoverageProducts++;}\n    if(whole.length){const d=Math.min(...whole.map(f=>distance(f.geometry)));if(d<=radius)selected.push({...e,relevance:{method:declared&&!candidates.some(f=>f.properties.product&&!f.properties.name)?'declared-product-bounds':'product-coverage',distanceNm:Math.round(d/1.852*10)/10,distanceKm:Math.round(d),coverageDeclaration:declared?.declaration||null,coverageGranularity:'whole product; individual subareas are not distance-filtered',coverageSources:whole.map(f=>f.properties.sourceUrl)}});else locatedOutside++;continue;}\n    const kept=[],unknown=[];\n    const parsedRadius=parseAreaBlocks(e.extractedText||e.text,AREA_NAMES);\n    for(const block of (parsedRadius.blocks.length?parsedRadius.blocks.map(b=>b.text):e.text.split(/\\n\\s*\\n/)).filter(Boolean)) {\n      const key=norm(block.replace(/^\\d{1,2}\\s*-\\s*/, '')).replace(/^S\\s+VICENTE\\b/,'SAO VICENTE');\n      let rest=key;const matching=[];\n      // Resolve consecutive/grouped names at the START, longest alias first.\n      // Coverage must be supplied for every name that is to be located.\n      while(rest){let best=null;for(const f of candidates)for(const a of [f.properties.name,...(f.properties.aliases||[])].filter(Boolean)){const n=norm(a);if((rest===n||rest.startsWith(n+' ')||rest.startsWith(n+','))&&(!best||n.length>best.n.length))best={f,n};}if(!best)break;matching.push(best.f);rest=rest.slice(best.n.length).replace(/^[,\\s]+/,'').replace(/^AND\\s+/,'');}\n      if(!matching.length){unknown.push(block);continue;}\n      const d=Math.min(...matching.map(f=>distance(f.geometry)));\n      if(d<=radius)kept.push({text:block,distanceNm:Math.round(d/1.852*10)/10,distanceKm:Math.round(d),areaNames:matching.map(f=>f.properties.name),approximate:matching.some(f=>f.properties.approximate),coverageSources:matching.map(f=>f.properties.sourceUrl)});else locatedOutside++;\n    }\n    if(kept.length){const wmo=(String(e.text).match(/^[A-Z]{4}\\d{2}\\s+[A-Z]{4}\\s+\\d{6}[^\\n]*/)||[])[0]||e.product;selected.push({...e,raw:undefined,extractedText:undefined,markdown:undefined,text:wmo+'\\n\\n'+(parsedRadius.prefix?'BULLETIN CONTEXT (may mention other waters)\\n'+parsedRadius.prefix.replace(wmo,'').trim()+'\\n\\n':'')+kept.map(b=>b.text).join('\\n\\n'),blocks:kept,relevance:{method:kept.some(b=>b.approximate)?'approximate-area-screening':'named-area-coverage'}});}\n    if(unknown.length)unresolved.push({area:e.area,product:e.product,title:e.title,sourceUrl:e.sourceUrl,text:unknown.join('\\n\\n'),reason:'No configured coverage geometry for this block'});\n  }\n  const summary={mode,area:mode!=='radius'?area:null,areaNames:mode==='areas'?wanted:null,region:mode==='areas'?region:null,spatialPrecision:mode==='areas'?'named selection; not a measured distance':mode==='radius'?'mixed: supplied geometry, explicitly stated product bounds, or labelled approximate screening envelopes':null,strict,approximateProducts:selected.filter(e=>e.relevance?.method==='approximate-area-screening').length,suppliedCoverageFeatureCount:supplied.length,areaSelection:mode==='radius'?'not-applied':manual!=null?'manual':'approximate-sea-region',radiusNm:mode==='radius'?radiusNm:null,radiusKm:mode==='radius'?radius:null,position:pos||null,positionFresh,positionSource,positionAgeMinutes:Number.isFinite(age)?Math.round(age*10)/10:null,servedCount:selected.length,unresolvedCount:mode==='metarea'?null:unresolved.length,locationResolutionPerformed:mode!=='metarea',deduplicatedEditions:retrieved.length-fresh.length,locatedOutsideCount:locatedOutside,excludedOldCount:all.length-retrieved.length,coverageFeatureCount:catalog.length,declaredCoverageProducts,freshnessPolicy:'Retrieved in last 24h; not a bulletin validity assessment',boundaryNote:'Approximate screening envelopes are NOT official forecast boundaries. Radius membership near their edges is uncertain. strict=1 disables them.'};\n  msg.headers['X-Bulletin-Count']=String(selected.length);msg.headers['X-Unresolved-Count']=mode==='metarea'?'not-assessed':String(unresolved.length);\n  if(format==='status')return finish(200,summary,true);\n  if(format==='json')return finish(200,{...summary,entries:selected,unresolved},true);\n  const heading=`Local marine bulletins — ${mode==='metarea'?'METAREA '+area:mode==='areas'?wanted.join(', ')+' (named selection, not a km radius)':radiusNm+' nautical mile radius ('+radius.toFixed(1)+' km)'}\\n${selected.length} products selected; ${retrieved.length-fresh.length} older editions suppressed.\\n${mode==='metarea'?'Block-level location resolution not performed.':unresolved.length+' products contain unresolved content.'}\\nDistance applies to available coverage geometry; whole-product matches may include more distant subareas.\\nRetrieval freshness is not bulletin validity.\\n`;\n  const show=e=>`${e.title||e.product}\\nMETAREA ${e.area} | ${e.product}\\nSource: ${e.sourceUrl}\\n${e.relevance?.method==='approximate-area-screening'?'LOCATION: approximate area screening; NOT verified 500 nm membership.\\n':''}\\n${e.text}`;\n  let body=heading+'\\n'+(selected.length?selected.map(show).join('\\n\\n---\\n\\n'):'No geographically matched bulletins.');\n  if(unresolved.length){body+='\\n\\nLocation-unresolved content is separate: /navtex/local/json (or ?unresolved=include).';if(query.unresolved==='include')body+='\\n\\nLOCATION UNRESOLVED — NOT CONFIRMED WITHIN RADIUS\\n\\n'+unresolved.map(show).join('\\n\\n---\\n\\n');}\n  if(format==='md'){msg.headers['Content-Type']='text/markdown; charset=utf-8';const fence='~'.repeat(Math.max(3,...(body.match(/~+/g)||[]).map(s=>s.length+1)));msg.statusCode=200;msg.payload='# Local marine bulletins\\n\\n'+fence+'text\\n'+body+'\\n'+fence;return msg;}\n  return finish(200,body);\n};\nconst listener = (request) => {\n    if (request.result || (request.nodeId && request.nodeId !== node.id)) return;\n    try {\n        request.result = selectBulletins(request.msg ?? {\n            req: { params: { format: \"json\" }, query: request.query }\n        });\n    } catch (error) {\n        node.error(error.message);\n        request.result = { statusCode: 500, payload: JSON.stringify({error:\"NAVTEX selection failed.\"}) };\n    }\n};\nif (app[key]) app.removeListener(event, app[key]);\napp[key] = listener;\napp.on(event, listener);",
+    "finalize": "const app = global.get(\"app\");\nconst event = \"passage-briefing:embedded-navtex\";\nconst key = Symbol.for(event + \":\" + node.id);\nif (app?.[key]) {\n    app.removeListener(event, app[key]);\n    delete app[key];\n}"
+  },
+  {
+    "id": "3cbaca8da0a97c45",
+    "type": "comment",
+    "z": "0bfabc08cf07578d",
+    "name": "Follow-vessel URL for Passage Briefing",
+    "info": "Use http://127.0.0.1:3000/plugins/signalk-node-red/redApi/navtex/local/json?mode=radius&radiusNm=100&position=signalk&transport=embedded in Passage Briefing. The plugin supplies the coordinates inside the Signal K process.",
+    "x": 290,
+    "y": 20,
+    "wires": []
+  },
+  {
+    "id": "bbf4ceefed1e3b2e",
+    "type": "signalk-subscribe",
+    "z": "0bfabc08cf07578d",
+    "name": "LIVE navigation.position (Embedded Signal K)",
+    "mode": "sendAll",
+    "flatten": true,
+    "context": "vessels.self",
+    "path": "navigation.position",
+    "source": "",
+    "period": 1000,
+    "server": "sk-embeded-id",
+    "x": 270,
+    "y": 460,
+    "wires": [
+      [
+        "4293cf4c00893f9a"
+      ]
+    ]
+  }
+]
