@@ -3765,6 +3765,118 @@ test("configured local NAVTEX replaces cached editions and omits automatic and u
   }
 });
 
+test("moving NAVTEX refreshes from the current Signal K fix and rejects a feed that ignores it", async (t) => {
+  const app = createMockApp();
+  let longitude = -7.94;
+  app.getSelfPath = (path) =>
+    path === "navigation.position"
+      ? {
+          value: { latitude: 37.02, longitude },
+          timestamp: new Date().toISOString(),
+        }
+      : null;
+  const url =
+    "http://localhost:1880/navtex/local/json?mode=radius&radiusNm=100&position=signalk";
+  const plugin = pluginFactory(app);
+  let tick;
+  const setInterval = globalThis.setInterval;
+  const timer = t.mock.method(
+    globalThis,
+    "setInterval",
+    (callback, interval, ...args) => {
+      if (interval === 60_000) tick = callback;
+      return setInterval(callback, interval, ...args);
+    },
+  );
+  plugin.start({ bulletin_urls: [url], bulletin_auto_sources: false });
+  timer.mock.restore();
+  plugin.registerWithRouter(app.router);
+  const call = async (path) => {
+    let payload;
+    await app
+      .getRoutes()
+      .find((item) => item.path === path)
+      .handler(
+        { query: {} },
+        {
+          json: (body) => {
+            payload = body;
+          },
+        },
+      );
+    return payload;
+  };
+  const positions = [];
+  let ignorePosition = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (request) => {
+    const params = new URL(request).searchParams;
+    if (params.get("position") !== "signalk")
+      throw new Error("Non-NAVTEX fixture");
+    const lat = Number(params.get("lat"));
+    const lon = Number(params.get("lon"));
+    positions.push([lat, lon]);
+    return {
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          mode: "radius",
+          radiusNm: 100,
+          positionFresh: true,
+          positionSource: ignorePosition ? "live-cache" : "request",
+          position: { lat, lon },
+          entries: [
+            {
+              title: lon < -10 ? "Offshore forecast" : "Coastal forecast",
+              lastCheckedAt: new Date().toISOString(),
+              text: "CADIZ. W 4 OR 5.",
+              blocks: [{ text: "CADIZ. W 4 OR 5.", areaNames: ["CADIZ"] }],
+            },
+          ],
+        }),
+    };
+  };
+  try {
+    app.getDeltaHandlers()[0]({
+      updates: [
+        { values: [{ path: "network.internet.state", value: "online" }] },
+      ],
+    });
+    assert.deepEqual((await call("/api/bulletin/refresh")).fetched, [url]);
+    assert.match(
+      (await call("/api/bulletin")).bulletinText,
+      /Coastal forecast/,
+    );
+    await plugin.__settle();
+    longitude = -11.94;
+    assert.equal(
+      await call("/api/bulletin"),
+      null,
+      "previous radius no longer applies",
+    );
+    tick();
+    const deadline = Date.now() + 2000;
+    let updated = await call("/api/bulletin");
+    while (!updated && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      updated = await call("/api/bulletin");
+    }
+    assert.match(updated?.bulletinText ?? "", /Offshore forecast/);
+    assert.deepEqual(
+      [positions[0], positions.at(-1)],
+      [
+        [37.02, -7.94],
+        [37.02, -11.94],
+      ],
+    );
+    ignorePosition = true;
+    assert.deepEqual((await call("/api/bulletin/refresh")).failed, [url]);
+  } finally {
+    plugin.stop();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("SW Iberia bulletin reader returns all six products on a calm day", async () => {
   const { saveBulletinCache } = require("../plugin/bulletin-source.js");
   const { parseLocalNavtex } = require("../plugin/navtex-local.js");

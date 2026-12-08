@@ -48,6 +48,7 @@ const {
 } = require("./bulletin-source.js");
 const {
   localNavtexJsonUrl,
+  needsNavtexPosition,
   localNavtexBulletin,
 } = require("./navtex-local.js");
 const { createSpoolWatcher } = require("./spool-watcher.js");
@@ -205,6 +206,10 @@ const SOURCE_REFRESH_MS = {
  * How often the cron ticker checks whether a publication window is due.
  */
 const CRON_TICK_INTERVAL_MS = 60 * 1000;
+const NAVTEX_POSITION_MAX_AGE_MS = 15 * 60 * 1000;
+const NAVTEX_REFRESH_DISTANCE_NM = 10;
+const NAVTEX_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+const NAVTEX_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 
 /**
  * Minimum spacing between staleness-backstop fetches: a failing or
@@ -350,6 +355,8 @@ module.exports = (app) => {
   /** Bulletin source URLs (from configuration). */
   let bulletinUrls = DEFAULTS.bulletin_urls;
   let bulletinAutoSources = DEFAULTS.bulletin_auto_sources;
+  let positionBulletinUrls = [];
+  const positionBulletinAttempts = new Map();
   /** TGFTP station→zone table (from configuration). */
   let bulletinStations = DEFAULTS.bulletin_stations;
   /** Spool directory (from configuration): where the on-board HF
@@ -620,6 +627,59 @@ module.exports = (app) => {
         ...(errors.has(url) ? { error: errors.get(url) } : {}),
       });
     }
+  }
+
+  async function refreshBulletinFeeds(
+    urls,
+    zoneBulletins = [],
+    position = navtexPosition(),
+  ) {
+    const errors = new Map();
+    const attempts = new Map();
+    for (const url of urls.filter(needsNavtexPosition)) {
+      const attempt = { position, at: Date.now(), ok: false };
+      attempts.set(url, attempt);
+      positionBulletinAttempts.set(url, attempt);
+    }
+    const result = await refreshBulletins({
+      dataDir: app.getDataDirPath(),
+      urls,
+      zoneBulletins,
+      position,
+      onFailure: (url, error) => errors.set(url, error),
+    });
+    for (const url of result.fetched) {
+      const attempt = attempts.get(url);
+      if (attempt) attempt.ok = !errors.has(url);
+    }
+    recordCustomBulletinStatuses(result, errors);
+    return result;
+  }
+
+  async function refreshMovingBulletins() {
+    if (!positionBulletinUrls.length || !isOnline()) return;
+    const position = navtexPosition();
+    if (!position) return;
+    const now = Date.now();
+    const urls = positionBulletinUrls.filter((url) => {
+      const last = positionBulletinAttempts.get(url);
+      if (!last) return true;
+      const elapsed = now - last.at;
+      if (!last.ok) return elapsed >= NAVTEX_RETRY_INTERVAL_MS;
+      if (!last.position) return true;
+      return (
+        elapsed >= NAVTEX_REFRESH_INTERVAL_MS ||
+        distanceNmLatLon(
+          position.lat,
+          position.lon,
+          last.position.lat,
+          last.position.lon,
+        ) >= NAVTEX_REFRESH_DISTANCE_NM
+      );
+    });
+    if (!urls.length) return;
+    const result = await refreshBulletinFeeds(urls, [], position);
+    if (result.fetched.length) await publishWarningsFor("position");
   }
 
   /**
@@ -1163,14 +1223,7 @@ module.exports = (app) => {
         sourceStatus?.record({ ...ukhoZoneSource(zone), url, error });
       }
     }
-    const errors = new Map();
-    const result = await refreshBulletins({
-      dataDir: app.getDataDirPath(),
-      urls: bulletinUrls,
-      zoneBulletins,
-      onFailure: (url, error) => errors.set(url, error),
-    });
-    recordCustomBulletinStatuses(result, errors);
+    const result = await refreshBulletinFeeds(bulletinUrls, zoneBulletins);
     if (result.fetched.length > 0) {
       app.debug?.(
         `Bulletins refreshed (${trigger}) zones ${zones.join(",") || "none"}: ` +
@@ -1504,11 +1557,14 @@ module.exports = (app) => {
    *
    * @param {{waypoints?: Array<{lat: number, lon: number}>}} payload
    */
-  async function refilterPayloadBulletin(payload) {
-    if (!payload?.waypoints?.length) {
+  async function refilterPayloadBulletin(
+    payload,
+    waypoints = payload?.waypoints,
+  ) {
+    if (!waypoints?.length) {
       return;
     }
-    const fresh = await bulletinForTrack(payload.waypoints);
+    const fresh = await bulletinForTrack(waypoints);
     if (fresh) {
       payload.metareaBulletin = fresh;
     } else {
@@ -1519,7 +1575,7 @@ module.exports = (app) => {
     // briefing's waypoints ARE the route waters: a cached-payload page
     // load publishes from them even when no compile ran in this
     // process
-    await publishWarningsFor("serve", payload.waypoints);
+    await publishWarningsFor("serve", waypoints);
   }
 
   /**
@@ -1631,11 +1687,7 @@ module.exports = (app) => {
    *
    * @returns {{lat: number, lon: number}|null}
    */
-  function vesselPosition() {
-    if (typeof app.getSelfPath !== "function") {
-      return null;
-    }
-    const raw = app.getSelfPath("navigation.position");
+  function vesselPosition(raw = app.getSelfPath?.(POSITION_PATH)) {
     const unwrap = (v) =>
       v && typeof v === "object" && v.value !== undefined ? v.value : v;
     const position = unwrap(raw);
@@ -1644,6 +1696,31 @@ module.exports = (app) => {
     return typeof lat === "number" && typeof lon === "number"
       ? { lat, lon }
       : null;
+  }
+
+  function navtexPosition() {
+    const raw = app.getSelfPath?.(POSITION_PATH);
+    const position = vesselPosition(raw);
+    if (
+      !position ||
+      !Number.isFinite(position.lat) ||
+      Math.abs(position.lat) > 90 ||
+      !Number.isFinite(position.lon) ||
+      Math.abs(position.lon) > 180
+    )
+      return null;
+    const timestamp = raw?.timestamp;
+    if (timestamp != null) {
+      const age = Date.now() - Date.parse(timestamp);
+      if (
+        !Number.isFinite(age) ||
+        age < -60000 ||
+        age > NAVTEX_POSITION_MAX_AGE_MS
+      ) {
+        return null;
+      }
+    }
+    return { ...position, timestamp };
   }
 
   /**
@@ -3574,6 +3651,8 @@ module.exports = (app) => {
         ? config.bulletin_urls
         : [];
       bulletinAutoSources = config.bulletin_auto_sources !== false;
+      positionBulletinUrls = bulletinUrls.filter(needsNavtexPosition);
+      positionBulletinAttempts.clear();
       publishNotesEnabled = config.publish_metarea_notes !== false;
       // GDACS hazard events (work doc #22): one switch covers the
       // feed, the briefing surface and the chart notes
@@ -3812,6 +3891,10 @@ module.exports = (app) => {
         const result = stateMachine.tick(new Date());
         if (result.fetch === "cron") {
           lastFetchRun = runFetch("cron").catch(() => {});
+        } else {
+          refreshMovingBulletins().catch((error) =>
+            app.debug?.(`Local NAVTEX refresh failed: ${error.message}`),
+          );
         }
         // Staleness backstop: edge-triggered fetches miss the case
         // where the server runs for days without an internet-state
@@ -4119,13 +4202,18 @@ module.exports = (app) => {
             return;
           }
           // Serve-time bulletin re-filter (same as route mode)
-          await refilterPayloadBulletin(here.payload);
+          const live = positionBulletinUrls.length ? vesselPosition() : null;
+          await refilterPayloadBulletin(
+            here.payload,
+            live ? [live] : undefined,
+          );
           res.json({
             mode: "here",
             payload: here.payload,
             cachedAt: here.cachedAt,
             stale: here.stale,
             online: isOnline(),
+            liveLocalNavtex: positionBulletinUrls.length > 0,
           });
           return;
         }

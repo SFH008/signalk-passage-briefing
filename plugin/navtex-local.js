@@ -19,6 +19,30 @@ function localNavtexJsonUrl(value) {
   return url.href;
 }
 
+function needsNavtexPosition(value) {
+  const localUrl = localNavtexJsonUrl(value);
+  if (!localUrl) return false;
+  const { searchParams } = new URL(localUrl);
+  return (
+    searchParams.get("mode") === "radius" &&
+    searchParams.get("position") === "signalk"
+  );
+}
+
+function localNavtexRequestUrl(url, position) {
+  if (!needsNavtexPosition(url)) return url;
+  if (!position) throw new Error("No fresh Signal K position for NAVTEX");
+  const request = new URL(url);
+  request.searchParams.set("lat", position.lat.toFixed(5));
+  request.searchParams.set("lon", position.lon.toFixed(5));
+  if (position.timestamp) {
+    request.searchParams.set("positionTime", position.timestamp);
+  } else {
+    request.searchParams.delete("positionTime");
+  }
+  return request.href;
+}
+
 function isFresh(timestamp, now) {
   const age = now - Date.parse(timestamp);
   return age >= 0 && age < FRESH_MS;
@@ -34,7 +58,7 @@ function areaKey(name) {
     .replace(/^ALGER$/, "ALGERIA");
 }
 
-function parseLocalNavtex(text) {
+function parseLocalNavtex(text, requestedPosition) {
   const feed = JSON.parse(text);
   if (
     !["areas", "radius"].includes(feed?.mode) ||
@@ -58,6 +82,15 @@ function parseLocalNavtex(text) {
     throw new Error(
       "Local NAVTEX radius feed requires a fresh vessel position",
     );
+  }
+  if (
+    requestedPosition &&
+    (feed.mode !== "radius" ||
+      feed.positionSource !== "request" ||
+      Math.abs(feed.position.lat - requestedPosition.lat) > 0.00001 ||
+      Math.abs(feed.position.lon - requestedPosition.lon) > 0.00001)
+  ) {
+    throw new Error("Node-RED did not use the requested Signal K position");
   }
 
   const entries = [];
@@ -186,4 +219,10 @@ function localNavtexBulletin(
   };
 }
 
-module.exports = { localNavtexJsonUrl, parseLocalNavtex, localNavtexBulletin };
+module.exports = {
+  localNavtexJsonUrl,
+  needsNavtexPosition,
+  localNavtexRequestUrl,
+  parseLocalNavtex,
+  localNavtexBulletin,
+};

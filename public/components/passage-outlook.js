@@ -245,7 +245,10 @@ class PassageOutlook extends HTMLElement {
     // Critical-hazard notification poll (work doc #30): the banner
     // overlay renders whatever Signal K notifications the escalation
     // has raised — all connected clients see the same alarm
-    this._hazardTimer = setInterval(() => this.pollHazards(), 30000);
+    this._hazardTimer = setInterval(() => {
+      this.pollHazards();
+      this.pollLocalBulletins();
+    }, 30000);
     this.pollHazards();
     // Live trim progress: the plan re-anchors when the boat advanced
     // this far along the compiled track since the last simulation
@@ -1135,6 +1138,28 @@ class PassageOutlook extends HTMLElement {
       notifications.find((n) => n.state === "emergency") ?? notifications[0];
     this._hazardMessage.textContent = worst.message;
     this._hazardBanner.hidden = false;
+  }
+
+  async pollLocalBulletins() {
+    const briefing = this._briefing;
+    if (
+      briefing?.mode !== "here" ||
+      !briefing.liveLocalNavtex ||
+      !briefing.payload
+    )
+      return;
+    try {
+      const bulletin = await fetchJson(`${PLUGIN_API}/bulletin`, 8000);
+      if (this._briefing !== briefing) return;
+      const previous = briefing.payload.metareaBulletin ?? null;
+      if (JSON.stringify(previous) === JSON.stringify(bulletin)) return;
+      briefing.payload.metareaBulletin = bulletin;
+      this.shadowRoot
+        ?.querySelector("conditions-here")
+        ?.setHere(briefing.payload, this._config ?? {});
+    } catch {
+      // The next poll retries; a transient HTTP error keeps the rendered brief.
+    }
   }
 
   /** Acknowledges every currently active hazard notification. */

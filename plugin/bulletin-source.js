@@ -20,7 +20,12 @@ const { mkdir, readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const { writeFileAtomic } = require("./fs-atomic.js");
 const { resolveBulletinSource } = require("./bulletin-engine.js");
-const { localNavtexJsonUrl, parseLocalNavtex } = require("./navtex-local.js");
+const {
+  localNavtexJsonUrl,
+  needsNavtexPosition,
+  localNavtexRequestUrl,
+  parseLocalNavtex,
+} = require("./navtex-local.js");
 
 /** Maximum cached bulletin entries across all URLs. */
 const KEEP_BULLETINS = 20;
@@ -146,6 +151,7 @@ async function refreshBulletinsUnlocked({
   dataDir,
   urls,
   zoneBulletins = [],
+  position,
   fetchImpl = fetch,
   timeoutMs,
   onFailure,
@@ -167,14 +173,20 @@ async function refreshBulletinsUnlocked({
   for (const url of urls) {
     try {
       const localUrl = localNavtexJsonUrl(url);
-      const { text, source } = await resolveBulletinSource(localUrl ?? url, {
+      const live = needsNavtexPosition(url);
+      const requestUrl = localUrl
+        ? localNavtexRequestUrl(localUrl, position)
+        : url;
+      const { text, source } = await resolveBulletinSource(requestUrl, {
         fetchImpl,
         ...(timeoutMs != null ? { timeoutMs } : {}),
       });
       cached.unshift({
         url,
         fetchedAt: new Date().toISOString(),
-        text: localUrl ? JSON.stringify(parseLocalNavtex(text)) : text,
+        text: localUrl
+          ? JSON.stringify(parseLocalNavtex(text, live ? position : null))
+          : text,
         source,
         ...(localUrl ? { format: "navtex-local-json" } : {}),
       });
