@@ -1,6 +1,7 @@
 // Structured output from the Node-RED /navtex/local endpoint.
 const FRESH_MS = 24 * 60 * 60 * 1000;
 const LOCAL_PATH = /\/navtex\/local\/(?:txt|md|json)\/?$/;
+const EMBEDDED_NAVTEX_EVENT = "passage-briefing:embedded-navtex";
 const WARNING_LIST =
   /\b(?:(?:SEVERE|NEAR)\s+)?(?:GALE(?:\s+OR\s+NEAR GALE)?|STORM|HURRICANE)\s+WARNINGS?\s*:\s*([^.!?\n=]+)/gi;
 const HAZARD_WARNING =
@@ -41,6 +42,36 @@ function localNavtexRequestUrl(url, position) {
     request.searchParams.delete("positionTime");
   }
   return request.href;
+}
+
+function embeddedNavtexResponse(app, value) {
+  const url = new URL(value);
+  if (
+    url.searchParams.get("transport") !== "embedded" ||
+    url.pathname !== "/plugins/signalk-node-red/redApi/navtex/local/json"
+  )
+    return null;
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    throw new Error("Embedded NAVTEX requires a loopback URL");
+  }
+  const request = { query: Object.fromEntries(url.searchParams) };
+  app.emit?.(EMBEDDED_NAVTEX_EVENT, request);
+  if (!request.result || typeof request.result.payload !== "string") {
+    throw new Error(
+      "Embedded NAVTEX flow is unavailable. Import and deploy the embedded flow.",
+    );
+  }
+  const { statusCode, payload } = request.result;
+  if (statusCode !== 200) {
+    let detail = payload;
+    try {
+      detail = JSON.parse(payload).error ?? payload;
+    } catch {
+      // Some input validation errors are plain text.
+    }
+    throw new Error(`Embedded NAVTEX returned ${statusCode}: ${detail}`);
+  }
+  return { ok: true, text: async () => payload };
 }
 
 function isFresh(timestamp, now) {
@@ -223,6 +254,7 @@ module.exports = {
   localNavtexJsonUrl,
   needsNavtexPosition,
   localNavtexRequestUrl,
+  embeddedNavtexResponse,
   parseLocalNavtex,
   localNavtexBulletin,
 };

@@ -50,6 +50,7 @@ const {
   localNavtexJsonUrl,
   needsNavtexPosition,
   localNavtexBulletin,
+  embeddedNavtexResponse,
 } = require("./navtex-local.js");
 const { createSpoolWatcher } = require("./spool-watcher.js");
 const {
@@ -646,6 +647,8 @@ module.exports = (app) => {
       urls,
       zoneBulletins,
       position,
+      fetchImpl: (url, options) =>
+        embeddedNavtexResponse(app, url) ?? fetch(url, options),
       onFailure: (url, error) => errors.set(url, error),
     });
     for (const url of result.fetched) {
