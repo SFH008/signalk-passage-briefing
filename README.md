@@ -52,6 +52,18 @@ The Open-Meteo entries below are the fallback weather source: used when no Weath
 - WMO GMDSS portal (`weather.gmdss.org`) — per-zone bulletin pages, fallback when the TGFTP station is not configured
 - api.weather.gov product API — US High Seas Forecast texts (default `bulletin_urls`: HSF NP/EP1/EP2); extra sources can be added via the `bulletin_urls` configuration (plain text or api.weather.gov product URLs; UKHO MSI JSON works too)
 
+### Install the fork build
+
+Download and extract the [Passage Briefing 0.16.3 installation bundle](https://github.com/SFH008/signalk-passage-briefing/releases/tag/install-080d9c5). It includes the plugin tarball, embedded Node-RED flow, and instructions for Docker and native Linux.
+
+On a Docker host, run the installer with the Signal K container name. Restart the container after the installer reports success.
+
+```sh
+sh install.sh docker signalk-server && docker restart signalk-server
+```
+
+The installer saves the package under `vendor/` in the Signal K settings volume as a local npm dependency. Keep the saved tarball with the volume so future npm installs can resolve it under the default package policy.
+
 ### Use a local Node-RED NAVTEX feed
 
 In the Passage Briefing plugin settings, turn off **Fetch automatic METAREA and UKHO bulletins** and replace the entries under **High Seas Bulletin Sources** with your local Node-RED URL. Automatic sources are enabled by default for existing installations.
