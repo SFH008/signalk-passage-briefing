@@ -330,3 +330,47 @@ test("expired cached retrieval remains inspectable but never appears as fresh lo
   assert.equal(h.service.snapshot().entries.length,1);
   assert.equal(parseLocalNavtex(h.service.select().payload).entries.length,0);
 });
+
+// Reproduce the deployed NUC's worldwide scope/scheduling validation with a
+// simulated clock and collector. No requests to the WWMIWS portal are made.
+test("global catalogue schedules all 22 regions, retains prior scope then expires it, and fails closed on stale GPS",{skip:!dataset},async()=>{
+  const locations=[
+    ["North Sea",55.27,9.9,"1"],["Portugal",37.1086,-8.6742,"2"],
+    ["Mediterranean",36,15,"3"],["Caribbean",18,-67,"4"],
+    ["Brazil",-15,-35,"5"],["South Atlantic",-40,-30,"6"],
+    ["South Africa",-35,18,"7"],["Arabian Sea",18.8,72.5,"8N"],
+    ["Indian Ocean South",-20,57,"8S"],["Red Sea",20,38,"9"],
+    ["Australia",-34,152,"10"],["Singapore",1.2,103.8,"11"],
+    ["Hawaii",20,-155,"12"],["NW Pacific",50,160,"13"],
+    ["New Zealand",-36,175,"14"],["Chile",-35,-80,"15"],
+    ["Peru",-12,-80,"16"],["Arctic Alaska",71,-150,"17"],
+    ["Arctic Canada",72,-90,"18"],["Svalbard",78,15,"19"],
+    ["Arctic Russia West",78,70,"20"],["Arctic Russia East",78,150,"21"],
+  ];
+  const h=harness({metareaCatalogue:loadCatalogue(dataset),resolverOptions:{radiusNm:100}});
+  let previous=null;
+  h.fix(locations[0][1],locations[0][2]);
+  await h.service.start();
+  try {
+    for(const [name,lat,lon,expected] of locations){
+      h.advance(minute);h.fix(lat,lon);await h.service.tick();
+      const transition=h.service.status().selection;
+      assert.deepEqual(transition.primaryPageIds,[expected],name);
+      if(previous){
+        assert.ok(transition.selectedPageIds.includes(previous),name+": previous region retained");
+        assert.equal(transition.retentionActive,true,name);
+      }
+      h.advance(31*minute);h.fix(lat,lon);await h.service.tick();
+      const settled=h.service.status().selection;
+      assert.deepEqual(settled.selectedPageIds,[expected],name+": after retention");
+      assert.equal(settled.retentionActive,false,name);
+      previous=expected;
+    }
+    assert.deepEqual(new Set(h.calls.flat()),new Set(locations.map(row=>row[3])));
+    h.advance(6*minute);await h.service.tick();
+    const stale=h.service.status().selection;
+    assert.equal(stale.gpsStatus,"stale");
+    assert.deepEqual(stale.selectedPageIds,["21"]);
+    assert.equal(h.service.select().statusCode,503);
+  } finally {await h.service.stop();}
+});

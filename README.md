@@ -397,6 +397,8 @@ EUPL-1.2
 
 ### Native NAVTEX (opt-in)
 
+See [native NAVTEX migration, validation and rollback](doc/navtex-native-migration.md) for the deployment checklist, coverage limits and recorded acceptance results.
+
 The plugin can now collect WWMIWS products directly and use its own Signal K
 GPS observation for geographical selection. The existing external/Node-RED
 mode remains the default. Native collection is independent of the existing
@@ -434,8 +436,9 @@ Diagnostics (under `/plugins/signalk-passage-briefing`):
 - POST `/api/navtex/refresh`: request an immediate online collection of the
   current scope. This does not bypass GPS selection.
 - Conditions Here continues to consume the existing filtered bulletin
-  response; raw unresolved products remain in the native cache and are
-  reported by the native diagnostics, not displayed as local forecasts.
+  response. The presentation identifies approximate screening, the radius,
+  and counts of location-unresolved content; raw unresolved content remains
+  in the native cache and diagnostic API, not displayed as local forecasts.
 
 For rollback, set the mode to `external`, clear the confirmation, and only
 then re-enable the old Node-RED flow. Both modes retain their own caches.
