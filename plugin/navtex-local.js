@@ -109,6 +109,9 @@ function forecastBlock(block, entry) {
           ),
         ].sort()
       : [],
+    // Distinguish identically named areas in different METAREAs when the
+    // upstream scope is provided. An absent scope is kept unknown.
+    metarea: Number.isInteger(entry.area) && entry.area > 0 ? entry.area : null,
     // Retrieval timestamps and publication IDs are not forecast validity.
     issuedAt: block.issuedAt ?? entry.issuedAt ?? null,
     validFrom: block.validFrom ?? entry.validFrom ?? null,
@@ -116,13 +119,14 @@ function forecastBlock(block, entry) {
   };
 }
 
+function isSafetyBlock(text) {
+  return /\b(?:WARNINGS?|CANCEL(?:LED|ED|LATION)?|DISTRESS|MAYDAY)\b/i.test(
+    text,
+  );
+}
+
 function duplicateForecastKey(block) {
-  if (
-    !block.areas?.length ||
-    /\b(?:WARNINGS?|CANCEL(?:LED|ED|LATION)?|DISTRESS|MAYDAY)\b/i.test(
-      block.text,
-    )
-  ) {
+  if (!block.areas?.length || isSafetyBlock(block.text)) {
     return null; // Never suppress warning/cancellation blocks.
   }
   const normalized = block.text
@@ -133,6 +137,7 @@ function duplicateForecastKey(block) {
     .toUpperCase();
   if (!normalized) return null;
   return JSON.stringify([
+    block.metarea ?? null,
     block.areas,
     normalized,
     block.issuedAt,
@@ -141,53 +146,101 @@ function duplicateForecastKey(block) {
   ]);
 }
 
+// Keep the initial relevance order supplied by the geographical selector.
+// A combined named-area block is displayed once under its entire area set;
+// it must not be copied to each individual area or split heuristically.
 function displayBulletinEntries(entries) {
   const seen = new Map();
-  const sections = entries.map((item) => ({
-    item,
-    blocks: [],
-  }));
-  for (const section of sections) {
-    const { item } = section;
-    // Legacy cached snapshots have no area-scoped blocks; render as before.
+  const groups = new Map();
+  const warnings = [];
+  const unscoped = [];
+  const legacy = [];
+  for (const item of entries) {
+    // Older cache snapshots have no area-scoped blocks; render as before.
     if (!Array.isArray(item.forecastBlocks)) {
-      section.blocks.push({ text: item.text, repeatedFrom: [] });
+      legacy.push([item.title, ...item.warnings, item.text].join("\n\n"));
       continue;
     }
+
+    // Keep distinct received warnings by source. A warning which also has
+    // a forecast block must appear with its full original body.
+    const warningTexts = [...item.warnings];
     for (const block of item.forecastBlocks) {
+      if (isSafetyBlock(block.text)) {
+        if (!warningTexts.includes(block.text)) warningTexts.push(block.text);
+        continue;
+      }
+      const display = {
+        item,
+        block,
+        repeatedFrom: [],
+      };
+      if (!block.areas?.length) {
+        unscoped.push(display);
+        continue;
+      }
       const key = duplicateForecastKey(block);
       const previous = key === null ? null : seen.get(key);
       if (previous && previous.item !== item) {
         previous.repeatedFrom.push(item.title);
         continue;
       }
-      const display = {
-        item,
-        text: block.text,
-        repeatedFrom: [],
-        validityKnown: Boolean(block.validFrom && block.validTo),
-      };
-      section.blocks.push(display);
       if (key !== null && !previous) seen.set(key, display);
+
+      const groupKey = JSON.stringify([block.metarea ?? null, block.areas]);
+      if (!groups.has(groupKey)) {
+        const scope = block.metarea == null ? "" : ` (METAREA ${block.metarea})`;
+        groups.set(groupKey, {
+          heading: `${block.areas.join(" / ")}${scope}`,
+          forecasts: [],
+        });
+      }
+      groups.get(groupKey).forecasts.push(display);
+    }
+    if (warningTexts.length) {
+      warnings.push([item.title, ...warningTexts].join("\n\n"));
     }
   }
-  return sections
-    .filter(({ item, blocks }) => blocks.length || item.warnings.length)
-    .map(({ item, blocks }) =>
-      [
-        item.title,
-        ...item.warnings,
-        ...blocks.map((block) => {
-          if (!block.repeatedFrom.length) return block.text;
-          const sources = [...new Set(block.repeatedFrom)].join("; ");
-          const caveat = block.validityKnown
-            ? ""
-            : "; forecast validity not independently verified";
-          return `${block.text}\n[Identical forecast text also received from ${sources}${caveat}.]`;
-        }),
-      ].join("\n\n"),
-    )
-    .join("\n\n");
+
+  function renderForecast({ item, block, repeatedFrom }) {
+    const timing = [
+      block.issuedAt != null ? `Issued: ${block.issuedAt}` : null,
+      block.validFrom != null ? `Valid from: ${block.validFrom}` : null,
+      block.validTo != null ? `Valid to: ${block.validTo}` : null,
+    ].filter(Boolean);
+    const provenance = repeatedFrom.length
+      ? `[Identical forecast text also received from ${[
+          ...new Set(repeatedFrom),
+        ].join("; ")}${block.validFrom && block.validTo ? "" : "; forecast validity not independently verified"}.]`
+      : null;
+    return [
+      `Source: ${item.title}`,
+      timing.length ? timing.join(" | ") : null,
+      block.text,
+      provenance,
+    ].filter(Boolean).join("\n");
+  }
+
+  const sections = [];
+  if (warnings.length) {
+    sections.push(["WARNINGS / SAFETY-RELATED CONTENT", ...warnings].join("\n\n"));
+  }
+  for (const group of groups.values()) {
+    sections.push([
+      `AREA: ${group.heading}`,
+      ...group.forecasts.map(renderForecast),
+    ].join("\n\n"));
+  }
+  if (unscoped.length) {
+    sections.push([
+      "OTHER BULLETIN CONTENT (AREA NOT SPECIFIED)",
+      ...unscoped.map(renderForecast),
+    ].join("\n\n"));
+  }
+  if (legacy.length) {
+    sections.push(...legacy);
+  }
+  return sections.join("\n\n");
 }
 
 function parseLocalNavtex(text, requestedPosition) {
