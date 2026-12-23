@@ -235,3 +235,60 @@ test("collector dispatches one request at a time with configurable inter-request
   assert.ok(calls[1]-calls[0]>=15);
   assert.ok(calls[2]-calls[1]>=15);
 });
+
+// Current (2026-12-23) METAREA II HTML shape observed on the vessel server.
+// Use captured product identifiers and the multiline anchor structure;
+// no live network calls or weather-content dependencies in regression tests.
+const liveArea2Products=[
+  ["WONT50_LFPW","20261223090228596310","EGC"],
+  ["FQNT50_LFPW","20261223090303684833","EGC"],
+  ["FQNT51_LFPW","20261223090319769073","NAVTEX"],
+  ["WWPO60_LPMG","20261222163554383333","NAVTEX"],
+  ["WWMD60_LPMG","20261222163554265331","NAVTEX"],
+  ["WWAZ60_LPMG","20261222171923137405","NAVTEX"],
+  ["FQNT71_LEMM","20261223075714747717","NAVTEX"],
+  ["FQMQ72_LEMM","20261223074844216073","NAVTEX"],
+  ["FQNT72_LEMM","20261223075714824718","NAVTEX"],
+];
+const displayLink=(product,id,kind)=>`<a class="tool pure-u-1 bull bullnormal ${kind==="NAVTEX"?"bullnavtex":""}"
+  href="javascript:ouvre_popup('${BASE}display/bulletin/${product}/${id}')" data-tip="Bulletin display in popup" >Forecast ${product}</a>`;
+
+test("live METAREA II display paths discover all nine products and preserve download prefix",()=>{
+  const html=liveArea2Products.map(args=>displayLink(...args)).join("\n");
+  const page=areaJobs([2])[0];
+  const jobs=discoverBulletins(html,page);
+  assert.deepEqual(jobs.map(j=>[j.product,j.publicationId,j.kind]),liveArea2Products);
+  assert.ok(jobs.every(j=>j.url===BASE+"display/bulletin_download/"+j.product+"/"+j.publicationId));
+  assert.deepEqual(jobs,legacy().run("97481f7cc9c7b906",{...page,statusCode:200,payload:html})[0]);
+  assert.equal(discoverBulletins(html,areaJobs([2],{navtexOnly:true})[0]).length,7);
+});
+
+test("old and current links deduplicate the same edition without relaxing path validation",()=>{
+  const page=areaJobs([2])[0], current=displayLink("FQXX01_TEST",123,"EGC");
+  const invalid=[
+    current.replace("/display/","/anything/"),
+    current.replace("/display/","/display/../"),
+    current.replace("wwmiws.wmo.int","wwmiws.wmo.int.evil.test"),
+    current.replace("/123","/123#fragment"),
+    current.replace("/123","/123?query=1"),
+  ].join("");
+  assert.throws(()=>discoverBulletins(invalid,page),/No bulletin links/);
+  const jobs=discoverBulletins(current+link("FQXX01_TEST",123)+invalid,page);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].url,BASE+"display/bulletin_download/FQXX01_TEST/123");
+});
+
+test("native collector downloads current display-path products without redirect fallback",async()=>{
+  const calls=[];
+  const result=await collectNavtex([2],configure({fetchImpl:async(url,options)=>{
+    calls.push(url);
+    assert.equal(options.redirect,"error");
+    if(url===BASE+"affiche/2") return new Response(displayLink("FQXX01_TEST",123,"NAVTEX"));
+    assert.equal(url,BASE+"display/bulletin_download/FQXX01_TEST/123");
+    return new Response(text("FQXX01 TEST"));
+  }}));
+  assert.deepEqual(calls,[BASE+"affiche/2",BASE+"display/bulletin_download/FQXX01_TEST/123"]);
+  assert.deepEqual(result.failures,[]);
+  assert.equal(result.entries.length,1);
+  assert.equal(result.entries[0].pageId,"2");
+});

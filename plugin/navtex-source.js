@@ -29,14 +29,17 @@ function discoverBulletins(html, page, {maxProductsPerPage=DEFAULTS.maxProductsP
     if (!link) continue;
     // Exact HTTPS host and endpoint shape. Reject arbitrary links, credentials,
     // fragments, query strings and redirect targets from the remote HTML.
-    const match=link[2].match(/^https:\/\/wwmiws\.wmo\.int\/index\.php\/metareas\/bulletin\/([A-Z0-9_]+)\/(\d+)$/);
+    const match=link[2].match(/^https:\/\/wwmiws\.wmo\.int\/index\.php\/metareas\/(display\/)?bulletin\/([A-Z0-9_]+)\/(\d+)$/);
     if (!match) continue;
-    const [,product,publicationId]=match;
+    const [,prefix="",product,publicationId]=match;
     const kind=/bullnavtex/i.test(attributes) ? "NAVTEX" : "EGC";
     if (page.navtexOnly && kind!=="NAVTEX") continue;
-    const url=BASE+"bulletin_download/"+product+"/"+publicationId;
-    if (seen.has(url)) continue;
-    seen.add(url);
+    // The live portal uses display/bulletin; older pages omit display/.
+    // Preserve the accepted path prefix when constructing the download URL.
+    const url=BASE+prefix+"bulletin_download/"+product+"/"+publicationId;
+    const editionKey=product+"/"+publicationId;
+    if (seen.has(editionKey)) continue;
+    seen.add(editionKey);
     jobs.push({
       url,method:"GET",area:page.area,pageId:page.pageId,
       product,kind,title:decodeEntities(label.replace(/<[^>]+>/g,"")).trim(),
