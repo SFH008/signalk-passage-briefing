@@ -105,3 +105,21 @@ test("stopping cancels in-flight collection before late result is stored",async 
   assert.equal(c.status().service.cachedEntryCount,0);
   await assert.rejects(readFile(h.cache),{code:"ENOENT"});
 });
+
+test("native integration keeps a fresh unresolved-only diagnostic visible without promoting its forecast",async t=>{
+  const h=await harness(t);
+  const c=h.make({config:{...config,navtex_coverage_file:"",navtex_strict:true}});
+  await c.start();
+  const local=c.localEntry();
+  assert.ok(local);
+  assert.equal(local.fetchedAt,stamp(h.now()));
+  const bulletin=localNavtexBulletin(local,[[-5,5]],{distanceNm:()=>0,resolveZones:()=>[1]},h.now());
+  assert.equal(bulletin.localFeeds[0].count,0);
+  assert.equal(bulletin.localFeeds[0].unresolvedCount,1);
+  assert.equal(bulletin.blocks.length,0);
+  assert.match(bulletin.bulletinText,/No geographically resolved local forecast/);
+  assert.doesNotMatch(bulletin.bulletinText,/LOCAL SEA: NE 5/);
+  h.advance(24*60*60*1000);h.online(false);await c.tick();
+  assert.equal(c.localEntry(),null);
+  await c.stop();
+});

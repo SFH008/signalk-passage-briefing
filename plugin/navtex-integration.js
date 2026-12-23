@@ -184,7 +184,12 @@ function createNavtexIntegration({config={},dataDir,getPosition,isOnline,onStatu
     const parsed=parseLocalNavtex(response.payload);
     // Retrieval timestamp must be the actual most recent selected message,
     // never the time a user opened Conditions Here.
-    const latest=Math.max(...parsed.entries.map(e=>Date.parse(e.lastCheckedAt)));
+    const selectedTimes=parsed.entries.map(e=>Date.parse(e.lastCheckedAt)).filter(Number.isFinite);
+    // Diagnostic-only local feed: use actual unresolved/excluded retrieval
+    // times, not the current clock. No selected forecasts are invented.
+    const diagnosticTimes=[...(parsed.coverage?.unresolvedRetrievals??[]),
+      ...(parsed.coverage?.excludedRetrievals??[])].map(t=>Date.parse(t)).filter(Number.isFinite);
+    const latest=Math.max(...(selectedTimes.length?selectedTimes:diagnosticTimes));
     if(!Number.isFinite(latest))return null;
     return {url:"native:wwmiws",source:"wwmiws-native",format:"navtex-local-json",fetchedAt:new Date(latest).toISOString(),text:JSON.stringify(parsed)};
   }

@@ -213,3 +213,71 @@ test("the five-bulletin Iberian example produces four area groups and eleven dis
   assert.equal(text.match(/^Source: /gm).length, 11);
   assert.match(text, /also received from LAS PALMAS FORECAST/);
 });
+
+function nativeFeed(entries, unresolved=[], extra={}) {
+  return parseLocalNavtex(JSON.stringify({
+    mode:"radius",positionFresh:true,positionSource:"live-cache",
+    position,radiusNm:100,entries,unresolved,unresolvedCount:unresolved.length,...extra,
+  }));
+}
+
+test("native presentation identifies approximate coverage and unresolved content without repeating identical text",()=>{
+  const text="CASABLANCA: NE 5";
+  const parsed=nativeFeed([
+    source("TARIFA",[{...block(text),approximate:true}],{area:2}),
+    source("LAS PALMAS",[{...block(text),approximate:true}],{area:2}),
+  ],[{lastCheckedAt:time,text:"UNRESOLVED RAW FORECAST"}]);
+  const result=display(parsed);
+  assert.match(result.bulletinText,/100 NM screening radius/);
+  assert.match(result.bulletinText,/NOT verified radius membership/);
+  assert.match(result.bulletinText,/1 cached product\(s\) contain location-unresolved content/);
+  assert.match(result.bulletinText,/Identical forecast text also received from LAS PALMAS/);
+  assert.equal(result.bulletinText.match(/CASABLANCA: NE 5/g).length,1);
+  assert.doesNotMatch(result.bulletinText,/UNRESOLVED RAW FORECAST/);
+  assert.deepEqual(result.localFeeds[0],{label:"Local NAVTEX",count:2,radiusNm:100,approximate:true,unresolvedCount:1,excludedCount:0});
+});
+
+test("mixed coverage retains approximate indication even when duplicate first source has non-approximate coverage",()=>{
+  const parsed=nativeFeed([
+    source("A",[{...block("WIND NE 5"),approximate:false}],{area:2}),
+    source("B",[{...block("WIND NE 5"),approximate:true}],{area:2}),
+    source("C",[{...block("WIND W 4","CADIZ"),approximate:false}],{area:2}),
+  ]);
+  const text=display(parsed).bulletinText;
+  assert.match(text,/Source: A\nLocation: approximate area screening/);
+  assert.match(text,/Source: C\nWIND W 4/);
+  assert.equal(text.match(/WIND NE 5/g).length,1);
+});
+
+test("unresolved-only diagnostic has zero local forecasts and cannot display raw unresolved warnings as local",()=>{
+  const parsed=nativeFeed([], [{lastCheckedAt:time,text:"GALE WARNING FOR UNKNOWN AREA"}],{strict:true});
+  const result=display(parsed);
+  assert.equal(result.localFeeds[0].count,0);
+  assert.equal(result.localFeeds[0].unresolvedCount,1);
+  assert.equal(result.blocks.length,0);
+  assert.match(result.bulletinText,/Strict coverage: approximate screening excluded/);
+  assert.match(result.bulletinText,/This does not mean there are no warnings/);
+  assert.doesNotMatch(result.bulletinText,/GALE WARNING FOR UNKNOWN AREA/);
+  assert.equal(display(nativeFeed([], [{lastCheckedAt:"2026-12-20T09:00:00Z"}])),null);
+});
+
+test("whole-product matches without named blocks are diagnostic-only, not local forecasts",()=>{
+  const parsed=nativeFeed([{title:"WIDE AREA",lastCheckedAt:time,text:"WHOLE AREA FORECAST"}]);
+  const result=display(parsed);
+  assert.equal(result.localFeeds[0].count,0);
+  assert.equal(result.localFeeds[0].excludedCount,1);
+  assert.match(result.bulletinText,/lack individually matched subarea blocks/);
+  assert.doesNotMatch(result.bulletinText,/WHOLE AREA FORECAST/);
+});
+
+test("coverage notice follows safety warnings and precedes forecast groups",()=>{
+  const parsed=nativeFeed([
+    source("A",[{...block("GALE WARNING FOR CASABLANCA"),approximate:true},
+      {...block("WIND NE 5"),approximate:true}],{area:2}),
+  ]);
+  const result=display(parsed);
+  assert.match(result.bulletinText,/^WARNINGS \/ SAFETY-RELATED CONTENT/);
+  assert.ok(result.bulletinText.indexOf("GALE WARNING")<result.bulletinText.indexOf("100 NM screening radius"));
+  assert.ok(result.bulletinText.indexOf("100 NM screening radius")<result.bulletinText.indexOf("AREA: CASABLANCA"));
+  assert.equal(result.blocks.length,1);
+});

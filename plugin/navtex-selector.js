@@ -105,7 +105,7 @@ function fallbackArea(p) {
 }
 const unique=values=>[...new Set(values)];
 const entryHeading=e=>(String(e.text).match(/^[A-Z]{4}\d{2}\s+[A-Z]{4}\s+\d{6}[^\n]*/)||[])[0]||e.product;
-const unresolvedEntry=(e,text,reason)=>({area:e.area,pageId:e.pageId,product:e.product,title:e.title,sourceUrl:e.sourceUrl,text,reason});
+const unresolvedEntry=(e,text,reason)=>({area:e.area,pageId:e.pageId,product:e.product,title:e.title,sourceUrl:e.sourceUrl,lastCheckedAt:e.lastCheckedAt,text,reason});
 const roundedDistance=d=>({distanceNm:Math.round(d*10)/10,distanceKm:Math.round(d*1.852)});
 
 function selectNavtex({entries=[],catalogue=EMPTY_COVERAGE,metareaCatalogue,config={},query={},format="json",position=null,now=Date.now()}={}) {

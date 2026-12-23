@@ -116,6 +116,9 @@ function forecastBlock(block, entry) {
     issuedAt: block.issuedAt ?? entry.issuedAt ?? null,
     validFrom: block.validFrom ?? entry.validFrom ?? null,
     validTo: block.validTo ?? entry.validTo ?? null,
+    ...(typeof block.approximate === "boolean" ? { approximate: block.approximate }
+       : entry.relevance?.method === "approximate-area-screening" || entry.relevance?.approximate === true
+         ? { approximate: true } : {}),
   };
 }
 
@@ -149,7 +152,7 @@ function duplicateForecastKey(block) {
 // Keep the initial relevance order supplied by the geographical selector.
 // A combined named-area block is displayed once under its entire area set;
 // it must not be copied to each individual area or split heuristically.
-function displayBulletinEntries(entries) {
+function displayBulletinEntries(entries, annotateApproximate = true, scopeText = "") {
   const seen = new Map();
   const groups = new Map();
   const warnings = [];
@@ -174,6 +177,7 @@ function displayBulletinEntries(entries) {
         item,
         block,
         repeatedFrom: [],
+        approximate: block.approximate === true,
       };
       if (!block.areas?.length) {
         unscoped.push(display);
@@ -183,6 +187,8 @@ function displayBulletinEntries(entries) {
       const previous = key === null ? null : seen.get(key);
       if (previous && previous.item !== item) {
         previous.repeatedFrom.push(item.title);
+        // A duplicate must not conceal less precise coverage from another source.
+        previous.approximate ||= display.approximate;
         continue;
       }
       if (key !== null && !previous) seen.set(key, display);
@@ -202,7 +208,7 @@ function displayBulletinEntries(entries) {
     }
   }
 
-  function renderForecast({ item, block, repeatedFrom }) {
+  function renderForecast({ item, block, repeatedFrom, approximate }) {
     const timing = [
       block.issuedAt != null ? `Issued: ${block.issuedAt}` : null,
       block.validFrom != null ? `Valid from: ${block.validFrom}` : null,
@@ -215,6 +221,7 @@ function displayBulletinEntries(entries) {
       : null;
     return [
       `Source: ${item.title}`,
+      annotateApproximate && approximate ? "Location: approximate area screening; radius membership not verified." : null,
       timing.length ? timing.join(" | ") : null,
       block.text,
       provenance,
@@ -225,6 +232,7 @@ function displayBulletinEntries(entries) {
   if (warnings.length) {
     sections.push(["WARNINGS / SAFETY-RELATED CONTENT", ...warnings].join("\n\n"));
   }
+  if (scopeText) sections.push(scopeText);
   for (const group of groups.values()) {
     sections.push([
       `AREA: ${group.heading}`,
@@ -282,8 +290,13 @@ function parseLocalNavtex(text, requestedPosition) {
   }
 
   const entries = [];
+  const excludedRetrievals = [];
+  const addExcluded = entry => {
+    if (Number.isFinite(Date.parse(entry?.lastCheckedAt))) excludedRetrievals.push(entry.lastCheckedAt);
+  };
   for (const entry of feed.entries) {
     if (typeof entry?.text !== "string" || !Array.isArray(entry.blocks)) {
+      addExcluded(entry);
       continue; // Only the individually matched blocks have subarea scope.
     }
     const blocks = entry.blocks.filter(
@@ -297,7 +310,7 @@ function parseLocalNavtex(text, requestedPosition) {
         if (typeof name === "string") names.set(areaKey(name), name);
       }
     }
-    if (!names.size) continue;
+    if (!names.size) { addExcluded(entry); continue; }
 
     // The local flow puts the issuer's area lists in its bulletin context.
     // Only keep explicitly named areas that also occur in selected blocks.
@@ -339,6 +352,15 @@ function parseLocalNavtex(text, requestedPosition) {
     region: feed.region,
     position: feed.position,
     radiusNm: feed.radiusNm,
+    // Preserve only scope diagnostics and retrieval times, never raw unresolved
+    // forecasts. Older external feed formats remain supported.
+    ...(feed.mode === "radius" && Array.isArray(feed.unresolved) && Number.isInteger(feed.unresolvedCount) ? {
+      coverage: {
+        strict: feed.strict === true,
+        unresolvedRetrievals: feed.unresolved.map(e=>e?.lastCheckedAt).filter(t=>Number.isFinite(Date.parse(t))),
+        excludedRetrievals,
+      },
+    } : {}),
     entries,
   };
 }
@@ -378,7 +400,27 @@ function localNavtexBulletin(
   const entries = feed.entries.filter((item) =>
     isFresh(item.lastCheckedAt, now),
   );
-  if (!entries.length) return null;
+  const coverage = feed.coverage;
+  const countFresh = times => Array.isArray(times) ? times.filter(t=>isFresh(t, now)).length : 0;
+  const unresolvedCount = countFresh(coverage?.unresolvedRetrievals);
+  const excludedCount = countFresh(coverage?.excludedRetrievals);
+  // A diagnostic-only feed is useful when there is no geographically
+  // resolved block. It is not a forecast and is not evidence of calm seas.
+  if (!entries.length && !unresolvedCount && !excludedCount) return null;
+  const approximate = entries.some(e=>e.forecastBlocks?.some(b=>b.approximate === true));
+  const scopeText = coverage ? [
+    `LOCAL NAVTEX — ${feed.radiusNm} NM screening radius`,
+    ...(coverage.strict ? ["Strict coverage: approximate screening excluded."] : []),
+    ...(approximate ? ["Coverage includes approximate screening: NOT verified radius membership."] : []),
+    ...(unresolvedCount ? [`${unresolvedCount} cached product(s) contain location-unresolved content; those blocks are not displayed as local forecasts.`] : []),
+    ...(excludedCount ? [`${excludedCount} product(s) lack individually matched subarea blocks and are not displayed as local forecasts.`] : []),
+    ...(!entries.length ? ["No geographically resolved local forecast in this feed. This does not mean there are no warnings."] : []),
+    "Retrieval freshness is not forecast validity.",
+  ].join("\n") : "";
+  // If every block is approximate, the feed-level notice is sufficient.
+  // In mixed coverage, identify the individual approximate blocks.
+  const allApproximate = entries.length > 0 && entries.every(e=>e.forecastBlocks?.length && e.forecastBlocks.every(b=>b.approximate === true));
+  const weatherText = displayBulletinEntries(entries, !coverage || !allApproximate, scopeText);
   return {
     header: "Local NAVTEX bulletins",
     localFeeds: [
@@ -386,10 +428,11 @@ function localNavtexBulletin(
         label:
           feed.region === "sw-iberia" ? "SW Iberia NAVTEX" : "Local NAVTEX",
         count: entries.length,
+        ...(coverage ? {radiusNm:feed.radiusNm, approximate, unresolvedCount, excludedCount} : {}),
       },
     ],
     issuedAt: entry.fetchedAt,
-    bulletinText: displayBulletinEntries(entries),
+    bulletinText: weatherText,
     source: entry.source,
     blocks: entries.flatMap((item) =>
       item.warnings.map((text) => ({
