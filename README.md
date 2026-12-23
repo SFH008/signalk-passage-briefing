@@ -64,6 +64,111 @@ sh install.sh docker signalk-server && docker restart signalk-server
 
 The installer saves the package under `vendor/` in the Signal K settings volume as a local npm dependency. Keep the saved tarball with the volume so future npm installs can resolve it under the default package policy.
 
+### Install this development branch on another server
+
+The release bundle above is the earlier 0.16.3 build. It does **not** contain the subsequent Tactical, Strategic and Conditions Here layout changes. To install those changes, package this branch (or a reviewed commit from it) and install the resulting archive. Do not select the upstream npm package expecting it to contain this fork's changes.
+
+Prerequisites:
+
+- An initialized Signal K server and its Admin login.
+- Node.js **22.12 or newer**, npm and Git on the machine building the archive.
+- For Docker, shell access to the Docker host and permission to run Docker commands.
+- A persistent Signal K settings volume. The examples use container `signalk-server` and settings directory `/home/node/.signalk`; substitute your installation's values.
+
+Run the following on a Linux/Docker host. The server address and SSH username are installation-specific; no password or token belongs in the repository.
+
+```sh
+ssh YOUR_USER@YOUR_DOCKER_HOST
+
+git clone --branch codex/tactical-layout-development --single-branch \
+  https://github.com/SFH008/signalk-passage-briefing.git
+cd signalk-passage-briefing
+git status --short
+git rev-parse HEAD
+
+# Record this commit so the installation can be reproduced later.
+# For a particular revision, use: git checkout YOUR_REVIEWED_COMMIT
+build=$(git rev-parse --short HEAD)
+archive=$(npm pack --ignore-scripts --silent)
+artifact="passage-briefing-${build}.tgz"
+mv -- "$archive" "../$artifact"
+sha256sum "../$artifact"
+```
+
+Keep the archive, its checksum and the full commit ID. `npm pack` packages the browser assets and plugin code without installing the plugin into the build machine. Archive installation in the Signal K environment resolves its runtime dependencies, so that environment needs network access or a populated npm cache.
+
+Inspect the target before installing:
+
+```sh
+container=signalk-server
+settings=/home/node/.signalk
+docker ps --filter "name=$container"
+docker inspect "$container" --format '{{json .Mounts}}'
+docker exec "$container" node --version
+docker exec -w "$settings" "$container" test -f package.json
+```
+
+Confirm that the settings directory is on persistent storage. Back up the settings volume using your normal backup procedure before changing dependencies. The following additionally saves the current npm manifests and installed Passage Briefing package, including any previously applied browser-layout patches:
+
+```sh
+docker exec -w "$settings" "$container" sh -eu -c '
+  backup=$(mktemp -d ./.passage-install-backup.XXXXXX)
+  cp -p package.json "$backup/"
+  if [ -f package-lock.json ]; then cp -p package-lock.json "$backup/"; fi
+  if [ -d node_modules/@meri-imperiumi/signalk-passage-briefing ]; then
+    cp -a node_modules/@meri-imperiumi/signalk-passage-briefing "$backup/plugin"
+  fi
+  printf "Backup directory: %s/%s\n" "$PWD" "$backup"
+'
+```
+
+Record the printed backup directory. Copy and install the archive:
+
+```sh
+docker cp "../$artifact" "$container:/tmp/$artifact"
+docker exec -e ARTIFACT="$artifact" -w "$settings" "$container" sh -eu -c '
+  mkdir -p vendor
+  cp "/tmp/$ARTIFACT" "vendor/$ARTIFACT"
+  npm install --save --no-audit --no-fund "./vendor/$ARTIFACT"
+  node -p "require(\"./node_modules/@meri-imperiumi/signalk-passage-briefing/package.json\").version"
+'
+```
+
+Only restart after installation succeeds. A full package install can change server code and requires a restart; the three-file browser-asset updates used during layout development did not.
+
+```sh
+docker restart "$container"
+docker logs --since 2m --tail 100 "$container"
+docker exec "$container" node -e '
+fetch("http://127.0.0.1:3000/signalk", {signal: AbortSignal.timeout(10000)})
+  .then(r => { console.log("Signal K HTTP", r.status); if (!r.ok) process.exitCode = 1; })
+  .catch(e => { console.error(e.message); process.exitCode = 1; });
+'
+```
+
+Allow startup to complete before running the HTTP check; repeat it if necessary. In Signal K Admin, enable/configure Passage Briefing and open it from Webapps. A successful `/signalk` response confirms server availability, not that every optional data source is configured.
+
+For native Linux, use the same archive and backup approach in the initialized Signal K settings directory: copy the archive into `vendor/`, run `npm install --save ./vendor/ARCHIVE.tgz` as the Signal K service user, then restart Signal K using that server's service manager. Keep the archive in `vendor/`; the saved dependency is a local file reference.
+
+### Configure and verify a new installation
+
+1. Confirm that `navigation.position` updates for `vessels.self`, and that `network.internet.state` is supplied by the internet-state plugin. Configure the house battery SoC source for that vessel; the current code reads `electrical.batteries.house.capacity.stateOfCharge`.
+2. Configure the boat's hull, polar and optional logbook/energy/weather providers as described below. An active route is needed for the passage screens; Conditions Here works without one.
+3. If using the local NAVTEX flow, import and configure it on the new server as described in **Embedded Node-RED setup** below. Change all hostnames, ports and path prefixes to the new installation. `127.0.0.1` inside a container means that container; it cannot reach a separate Node-RED container without a suitable Docker-network hostname or host address.
+4. For an external Node-RED installation, select its authenticated Signal K connection in the live `navigation.position` subscription. A Data Browser value alone does not connect the flow. Do not use the energy predictor's `windProtection.position` as the vessel position. HTTP 401 means authentication is required; do not disable server authentication to fix it.
+5. Select the local JSON feed in Passage Briefing settings and disable automatic METAREA/UKHO sources if the local feed is intended to be the only bulletin source. Inspect the flow's `/navtex/local/status` and `/navtex/local/json` endpoints first. `radiusNm=500` means 500 nautical miles (926 km). Approximate screening and unresolved coverage must remain identifiable; use `strict=1` when requiring supplied/declared geometry.
+6. Click **Update now**, then hard-refresh the browser with **Ctrl+F5**. Check Data Sources, briefing timestamps and Docker logs. Verify a no-route Conditions Here view and an active-route Tactical/Strategic view. Missing optional alerts/events can hide their panels.
+
+The development layout uses paired 50/50 panels on wider screens and stacks them below 700 px. Tactical pairs Next 24 Hours with Official Alerts and its 640 px map with Logbook Backfill. Strategic pairs Passage Timeline (left) with ETA & Motor Plan (right), the map with METAREA Bulletin, and Official Alerts with Data Sources. Conditions Here pairs conditions with the permanently expanded local bulletin reader, and celestial/space events with Official Alerts.
+
+### Roll back or upgrade later
+
+Keep the last working package archive, the recorded commit/checksum and the printed backup directory. To roll back a package installation, restore the saved `package.json` and `package-lock.json` (if present) from that backup into the Signal K settings directory and run `npm install --no-audit --no-fund` there. If there was no lockfile before installation, remove the newly created lockfile before restoring that previous manifest state. Check that the restored local `file:vendor/...` dependency still has its archive available.
+
+If the previous installation included direct browser-file patches, restore the backed-up `plugin` directory over the installed Passage Briefing package **after** npm has restored dependencies. Preserve its ownership and permissions. Restart Signal K, repeat the health check and hard-refresh the browser. A first installation has no previous package to restore; use the pre-install settings-volume backup to return to its prior state.
+
+For future upgrades, repeat the archive procedure from a clean checkout of the reviewed commit, use a new commit-based archive filename and take another backup. The package version can remain the same across development commits, so version `0.16.3` alone does not identify which layout is installed. Direct edits under `node_modules` survive only while those files remain on persistent storage; a package reinstall can overwrite them. Installing an archive built from the desired commit makes those changes reproducible.
+
 ### Use a local Node-RED NAVTEX feed
 
 In the Passage Briefing plugin settings, turn off **Fetch automatic METAREA and UKHO bulletins** and replace the entries under **High Seas Bulletin Sources** with your local Node-RED URL. Automatic sources are enabled by default for existing installations.
