@@ -287,6 +287,31 @@ Passage Briefing supplies the live position inside the Signal K process. The flo
 - Use `http://<server>:<port>/navtex/local/json?mode=areas&area=2&names=SAO%20VICENTE,CADIZ` for a fixed set of named forecast areas. Set the METAREA number and names for your waters.
 
 Existing `/navtex/local/txt` and `/navtex/local/md` URLs use the sibling JSON endpoint with the same query parameters. For this feed, **Warnings for these waters** shows explicit warnings tied to selected named areas. The bulletin reader includes their forecast blocks. Whole-product matches and location-unresolved text are available in Node-RED's feed. Node-RED's retrieval timestamps determine cache freshness, as distinct from the issuing authority's validity period.
+
+#### Global METAREA resolver (standalone, Phase 6B)
+
+`plugin/navtex-metarea.js` validates and loads a locally supplied WGS84 GeoJSON FeatureCollection containing Polygon/MultiPolygon features with `properties.metarea` (Roman numerals or WMO page IDs, including explicit VIII-N and VIII-S). All 22 regions are required by default; identical geometries within a region are consolidated, while distinct parts are retained. The source dataset is not included in this repository. Validation covers structure, coordinates, closed/non-degenerate rings and required identifiers; it does not certify full topology, maritime boundary accuracy, completeness or redistribution rights. Distance uses short great-circle segments approximating the coordinate-linear polygon edges. The METAREA catalogue defines collection scope only; it is not the local forecast-area catalogue used by the radius selector.
+
+```js
+const { loadCatalogue, createResolver } = require("./plugin/navtex-metarea");
+const catalogue = loadCatalogue("/path/to/metarea-global.geojson");
+const resolver = createResolver(catalogue);
+const selection = resolver.update({
+  latitude: 37.1086,
+  longitude: -8.6742,
+  timestamp: new Date().toISOString(),
+});
+console.log(selection);
+```
+
+The example is for a synthetic position; actual callers must pass the original observation timestamp from Signal K (ISO string or Unix milliseconds), not the current time. Results contain `primaryPageIds`, `selectedPageIds` (including 8N/8S), numeric `metareas` for the existing collector, per-page selection reasons and distance estimates, position/time diagnostics, and GPS/selection status. Both sides of the Date Line are supported. Adjacent polygons within 100 NM are included, as are all overlapping or shared-boundary areas. If GPS is outside every polygon, the resolver selects all areas within the radius, or the two nearest if none are nearby, and explicitly reports a gap rather than a verified position match.
+
+Options: `radiusNm` (100), `reevaluateMs` (60000), `movementNm` (5), `retentionMs` (1800000), `maxGpsAgeMs` (300000), and optional `manualMetareas` (nonempty array of page identifiers or area numbers). Previous active areas are retained for 30 minutes from detection of a transition. A missing, stale, future or out-of-order fix preserves the last scope with stale status; startup without a fix/override returns unavailable. No automatic global fetch is initiated. Numeric area 8 corresponds to both existing WMO pages; per-page scope is available for future collector integration.
+
+The resolver is not yet wired into the Node-RED flow. Phase 6C will connect live GPS to polling, define startup/failure fallback and preserve warning visibility; current polling and UI behavior are unchanged. METAREA-level proximity does not determine individual local forecast relevance.
+
+Run the standalone synthetic tests with `node --test tests/navtex-metarea.test.js`. For the optional smoke test of the specific 26-feature NGA candidate dataset, set `NAVTEX_METAREA_TEST_FILE` to an absolute path before running the same command. That extra test pins the known candidate's counts and example positions; it is not a certification of the original or future data versions.
+
 - [Space-Track](https://www.space-track.org) — TIP (Trajectory Impact Prediction) messages, the only machine-readable source of satellite reentry predictions; needs a free account configured in the plugin, without which the reentry watch stays off. The predicted decay is refined on board with the object's CelesTrak elements and the vessel-visible geometry (fireball at night, sunlit smoke streak by day) computed from the propagator and the sky, not taken from the message
 - [Launch Library 2](https://thespacedevs.com/llapi) — upcoming rocket launches with pad coordinates (no account); the briefing names only launches whose twilight geometry would make the plume visible from the vessel's position
 
