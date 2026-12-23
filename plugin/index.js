@@ -52,6 +52,13 @@ const {
   localNavtexBulletin,
   embeddedNavtexResponse,
 } = require("./navtex-local.js");
+const {
+  SETTINGS: NATIVE_NAVTEX_SETTINGS,
+  SCHEMA: NATIVE_NAVTEX_SCHEMA,
+  wantsNative,
+  effectiveBulletinUrls,
+  createNavtexIntegration,
+} = require("./navtex-integration.js");
 const { createSpoolWatcher } = require("./spool-watcher.js");
 const {
   loadSynoptic,
@@ -327,6 +334,7 @@ const DEFAULTS = {
   /** Verified NWS High Seas Forecast feeds (METAREA XII/XV). The
    * METAREA XIV issuer (MetService) gets added as a URL once a
    * working endpoint is confirmed on board. */
+  ...NATIVE_NAVTEX_SETTINGS,
   bulletin_auto_sources: true,
   bulletin_urls: [
     "https://api.weather.gov/products/types/HSF/locations/NP",
@@ -376,6 +384,17 @@ module.exports = (app) => {
   let bulletinUrls = DEFAULTS.bulletin_urls;
   let bulletinAutoSources = DEFAULTS.bulletin_auto_sources;
   let positionBulletinUrls = [];
+  let nativeNavtex = null;
+  let nativeNavtexShutdown = Promise.resolve();
+  let nativeNavtexStartup = Promise.resolve();
+  let nativePositionObservation = null;
+  let lastNativeSourceCycle = null;
+  const NATIVE_NAVTEX_SOURCE = {
+    id: "bulletin-native-navtex",
+    label: "Native WWMIWS NAVTEX",
+    kind: "bulletin",
+    expectedRefreshMs: SOURCE_REFRESH_MS.bulletin,
+  };
   const positionBulletinAttempts = new Map();
   /** TGFTP station→zone table (from configuration). */
   let bulletinStations = DEFAULTS.bulletin_stations;
@@ -676,6 +695,28 @@ module.exports = (app) => {
     }
     recordCustomBulletinStatuses(result, errors);
     return result;
+  }
+
+  function tickNativeNavtex(options) {
+    return nativeNavtex?.tick(options).catch((error) => {
+      app.debug?.(`Native NAVTEX refresh failed: ${error.message}`);
+    });
+  }
+
+  function recordNativeNavtex(status) {
+    if (status.mode !== "native") return;
+    const service = status.service;
+    const error = status.error || status.cacheError || status.publicationError || service?.lastError;
+    const cycle = service?.lastCycle?.completedAt;
+    if (!error && service?.online && cycle != null && cycle === lastNativeSourceCycle) return;
+    if (!error && service?.online && cycle != null) lastNativeSourceCycle = cycle;
+    sourceStatus?.record({
+      ...NATIVE_NAVTEX_SOURCE,
+      ...(error ? { error: new Error(error) }
+        : !service?.online ? { skip: true }
+        : !service?.lastCycle ? { absent: true }
+        : { note: `${service.cachedEntryCount} cached products` }),
+    });
   }
 
   async function refreshMovingBulletins() {
@@ -1030,6 +1071,19 @@ module.exports = (app) => {
             (entry.source === "spool" || configured.has(entry.url)))
         );
       });
+    // The native service returns the same local-feed contract without HTTP
+    // loopback or a second parsed cache. Refilter on serve, even offline.
+    const nativeEntry = nativeNavtex?.localEntry();
+    if (nativeEntry) {
+      const bulletin = localNavtexBulletin(nativeEntry, track, {
+        distanceNm: distanceNmLatLon,
+        resolveZones,
+      });
+      if (bulletin) {
+        local.set(nativeEntry, bulletin);
+        cached.unshift(nativeEntry);
+      }
+    }
     if (cached.length === 0) {
       return null;
     }
@@ -3017,11 +3071,17 @@ module.exports = (app) => {
    * @param {object} delta - Signal K delta message
    */
   function feedDelta(delta) {
+    let navtexChanged = false;
     for (const update of delta.updates || []) {
       for (const { path, value } of update.values || []) {
         if (WATCHED_PATHS.includes(path)) {
           observations[path] = value;
         }
+        if (path === POSITION_PATH && nativeNavtex) {
+          nativePositionObservation = { value, timestamp: update.timestamp };
+          navtexChanged = true;
+        }
+        if (path === INTERNET_STATE_PATH) navtexChanged = true;
         if (
           path === POSITION_PATH &&
           positionFetchPending &&
@@ -3038,6 +3098,7 @@ module.exports = (app) => {
         }
       }
     }
+    if (navtexChanged) void tickNativeNavtex();
     const result = stateMachine.update({
       internetState: observations[INTERNET_STATE_PATH],
       navigationState: observations[NAVIGATION_STATE_PATH],
@@ -3235,6 +3296,7 @@ module.exports = (app) => {
     __settle: async () => {
       await lastFetchRun;
       await refreshChain;
+      await nativeNavtexStartup;
     },
 
     schema: {
@@ -3605,6 +3667,7 @@ module.exports = (app) => {
           enum: ["Minor", "Moderate", "Severe", "Extreme"],
           default: DEFAULTS.cap_min_severity,
         },
+        ...NATIVE_NAVTEX_SCHEMA,
         bulletin_auto_sources: {
           type: "boolean",
           title: "Fetch automatic METAREA and UKHO bulletins",
@@ -3687,9 +3750,12 @@ module.exports = (app) => {
         .catch(() => {
           // Absent inventory: no downwind recommendations
         });
-      bulletinUrls = Array.isArray(config.bulletin_urls)
-        ? config.bulletin_urls
-        : [];
+      bulletinUrls = effectiveBulletinUrls(
+        config,
+        Array.isArray(config.bulletin_urls) ? config.bulletin_urls : [],
+      );
+      nativePositionObservation = null;
+      lastNativeSourceCycle = null;
       bulletinAutoSources = config.bulletin_auto_sources !== false;
       positionBulletinUrls = bulletinUrls.filter(needsNavtexPosition);
       positionBulletinAttempts.clear();
@@ -3878,6 +3944,27 @@ module.exports = (app) => {
       // get their checklist entries immediately, even before the
       // first cycle runs
       sourceStatus = createSourceStatus({ dataDir: app.getDataDirPath() });
+      if (wantsNative(config)) {
+        sourceStatus.define(NATIVE_NAVTEX_SOURCE);
+        const controller = createNavtexIntegration({
+          config,
+          dataDir: app.getDataDirPath(),
+          getPosition: () => nativePositionObservation ?? app.getSelfPath?.(POSITION_PATH),
+          isOnline,
+          onStatus: (status) => {
+            if (nativeNavtex === controller) recordNativeNavtex(status);
+          },
+          onChange: async () => {
+            if (nativeNavtex === controller) await publishWarningsFor("native-navtex");
+          },
+        });
+        nativeNavtex = controller;
+        // A restart waits for the preceding adapter's abort and disk flush.
+        // Defer initialization until this synchronous plugin start finishes.
+        nativeNavtexStartup = nativeNavtexShutdown.then(() => {
+          if (nativeNavtex === controller) return controller.start();
+        }).catch((error) => app.debug?.(`Native NAVTEX startup failed: ${error.message}`));
+      }
       recordHullSource();
       // Acknowledgement state survives restarts (work doc #30): the
       // factory runs before getDataDirPath exists, so this loads here
@@ -3928,6 +4015,7 @@ module.exports = (app) => {
       );
 
       cronTimer = setInterval(() => {
+        void tickNativeNavtex();
         const result = stateMachine.tick(new Date());
         if (result.fetch === "cron") {
           lastFetchRun = runFetch("cron").catch(() => {});
@@ -4048,6 +4136,16 @@ module.exports = (app) => {
     },
 
     stop: () => {
+      const controller = nativeNavtex;
+      nativeNavtex = null;
+      nativePositionObservation = null;
+      if (controller) {
+        // Abort synchronously; serialize the next start against the flush.
+        const stopping = controller.stop().catch((error) =>
+          app.debug?.(`Native NAVTEX shutdown failed: ${error.message}`),
+        );
+        nativeNavtexShutdown = Promise.all([nativeNavtexShutdown, stopping]).then(() => {});
+      }
       if (cronTimer) {
         clearInterval(cronTimer);
         cronTimer = null;
@@ -4261,7 +4359,7 @@ module.exports = (app) => {
             return;
           }
           // Serve-time bulletin re-filter (same as route mode)
-          const live = positionBulletinUrls.length ? vesselPosition() : null;
+          const live = (positionBulletinUrls.length || nativeNavtex?.status().selected) ? vesselPosition() : null;
           await refilterPayloadBulletin(
             here.payload,
             live ? [live] : undefined,
@@ -4272,7 +4370,7 @@ module.exports = (app) => {
             cachedAt: here.cachedAt,
             stale: here.stale,
             online: isOnline(),
-            liveLocalNavtex: positionBulletinUrls.length > 0,
+            liveLocalNavtex: positionBulletinUrls.length > 0 || nativeNavtex?.status().selected === true,
           });
           return;
         }
@@ -4316,6 +4414,35 @@ module.exports = (app) => {
           cached: true,
           online: isOnline(),
         });
+      });
+
+      router.get("/api/navtex/status", (_req, res) => {
+        res.json(nativeNavtex?.status() ?? { mode: "external", selected: false, state: "external" });
+      });
+
+      const serveNativeNavtex = (req, res) => {
+        if (!nativeNavtex) {
+          res.status(503).json({ error: "Native NAVTEX is not enabled" });
+          return;
+        }
+        const result = nativeNavtex.select({
+          query: req.query,
+          format: req.params?.format ?? "json",
+        });
+        res.status(result.statusCode);
+        for (const [key, value] of Object.entries(result.headers)) res.setHeader(key, value);
+        res.send(result.payload);
+      };
+      router.get("/api/navtex/local", serveNativeNavtex);
+      router.get("/api/navtex/local/:format", serveNativeNavtex);
+
+      router.post("/api/navtex/refresh", async (_req, res) => {
+        if (nativeNavtex?.status().state !== "ready" || !isOnline()) {
+          res.status(503).json({ error: "Native NAVTEX is unavailable or offline" });
+          return;
+        }
+        await tickNativeNavtex({ force: true });
+        res.json(nativeNavtex?.status() ?? { state: "stopped" });
       });
 
       router.get("/api/bulletin", async (req, res) => {
@@ -4393,6 +4520,7 @@ module.exports = (app) => {
         // Zone-targeted pull against the vessel position when known
         // (work doc #9), then the configured extra feeds
         const position = vesselPosition();
+        await tickNativeNavtex({ force: true });
         const result = await refreshBulletinsOnline(
           "manual",
           position ? [{ lat: position.lat, lon: position.lon }] : [],

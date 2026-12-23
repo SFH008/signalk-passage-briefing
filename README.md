@@ -394,3 +394,50 @@ The comfort model and the whole idea of "what will each departure actually feel 
 ## License
 
 EUPL-1.2
+
+### Native NAVTEX (opt-in)
+
+The plugin can now collect WWMIWS products directly and use its own Signal K
+GPS observation for geographical selection. The existing external/Node-RED
+mode remains the default. Native collection is independent of the existing
+automatic METAREA/UKHO bulletin and spool sources.
+
+1. Copy the global METAREA GeoJSON (for example the previously validated NGA
+   candidate) into the Passage Briefing data directory, or set its absolute
+   server-side path in `navtex_metarea_file`. The plugin does not fetch this
+   dataset automatically.
+2. Disable and deploy the old NAVTEX collector tab in Node-RED. Then select
+   `navtex_mode: native` and confirm `navtex_legacy_flow_disabled: true` in
+   Passage Briefing configuration. The confirmation is not an automatic check
+   of Node-RED. Recognized legacy local NAVTEX URLs are ignored in confirmed
+   native mode; other configured bulletin sources are unchanged.
+3. Leave `navtex_manual_metareas` empty for GPS-based global collection.
+   Optional manual overrides are intended for diagnostics. Configure
+   `navtex_coverage_file` with provider-specific named-area polygons when
+   available. Global METAREA boundaries alone do not define local forecast
+   areas. The existing approximate regional coverage is explicitly labelled;
+   `navtex_strict: true` excludes approximations.
+4. Save/restart the plugin. Collection runs on connectivity or position
+   changes and the existing periodic scheduler, with a default hourly poll
+   and five-minute retry. Offline, the plugin serves fresh cached products
+   against a fresh GPS fix without contacting WWMIWS. The cache is written
+   atomically to `weather/navtex-native.json` in the plugin data directory.
+   Unreadable/invalid snapshots are reported and preserved for investigation.
+
+Diagnostics (under `/plugins/signalk-passage-briefing`):
+
+- GET `/api/navtex/status`: ownership, configuration, selected METAREA pages,
+  connectivity, last collection result and cache status.
+- GET `/api/navtex/local` or `/api/navtex/local/json`: selected local-5
+  bulletin JSON, including unresolved coverage; `txt`, `md` and `status`
+  formats also supported.
+- POST `/api/navtex/refresh`: request an immediate online collection of the
+  current scope. This does not bypass GPS selection.
+- Conditions Here continues to consume the existing filtered bulletin
+  response; raw unresolved products remain in the native cache and are
+  reported by the native diagnostics, not displayed as local forecasts.
+
+For rollback, set the mode to `external`, clear the confirmation, and only
+then re-enable the old Node-RED flow. Both modes retain their own caches.
+This is a supplementary weather service, not a replacement for official
+maritime safety broadcasts. Local coverage must be validated independently.

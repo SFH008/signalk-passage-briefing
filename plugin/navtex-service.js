@@ -79,6 +79,7 @@ function createNavtexService(options={}) {
     collect=collectNavtex,
     collectionOptions={},
     initialEntries=[],
+    initialPages=[],
     now=Date.now,
     ownTimer=false,
   }=options;
@@ -89,7 +90,7 @@ function createNavtexService(options={}) {
   if (!Number.isFinite(config.radiusNm)||config.radiusNm<=0||config.radiusNm*1.852>5000) throw new Error("Invalid local forecast radius");
   if (typeof getPosition!=="function" || typeof isOnline!=="function" || typeof collect!=="function" || typeof now!=="function") throw new Error("NAVTEX requires GPS, connectivity, collector and clock providers");
   if (!metareaCatalogue && resolverOptions.manualMetareas===undefined) throw new Error("NAVTEX requires a global METAREA catalogue or explicit manual scope");
-  if (!Array.isArray(initialEntries)) throw new Error("NAVTEX initialEntries must be an array");
+  if (!Array.isArray(initialEntries)||!Array.isArray(initialPages)) throw new Error("NAVTEX initialEntries and initialPages must be arrays");
   const resolver=createResolver(metareaCatalogue,resolverOptions);
   const catalogue=createCoverageCatalogue(forecastCoverage);
   const maxGpsAgeMs=resolverOptions.maxGpsAgeMs??RESOLVER_DEFAULTS.maxGpsAgeMs;
@@ -97,6 +98,13 @@ function createNavtexService(options={}) {
   let selection=null, livePosition=null, lastGpsTime=null, online=false;
   let running=false,timer=null,flight=null,lastCycle=null,lastError=null,providerErrors=[];
   const pageState=new Map(), pages=new Map();
+  for (const p of initialPages) {
+    if (!p || typeof p.pageId!=="string" || !Number.isFinite(Date.parse(p.lastSuccessAt))) continue;
+    try {
+      const ids=pageIds(p.pageId);
+      if(ids.length===1 && ids[0]===p.pageId && Number.parseInt(p.pageId,10)===p.area) pages.set(p.pageId,structuredClone(p));
+    } catch { /* Invalid persisted page; do not make a new collection scope. */ }
+  }
   const status=()=>structuredClone({
     enabled:enabled===true,running,online,selection,position:livePosition,
     collecting:!!flight,collectingPageIds:flight?.ids??[],
