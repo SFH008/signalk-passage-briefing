@@ -273,6 +273,10 @@ In the Passage Briefing plugin settings, turn off **Fetch automatic METAREA and 
 #### Embedded Node-RED setup
 
 1. Import [the included NAVTEX flow](doc/navtex-metarea-i-ii-iii-embedded.flow.json) into the embedded Node-RED editor from **Signal K Admin → Webapps → Node-RED**. Enable one NAVTEX tab and deploy. The flow polls WMO at startup and hourly.
+
+The flow filename is retained for compatibility, but collection now accepts any configured METAREA from 1 to 21. Set the Node-RED flow environment variable `NAVTEX_METAREAS` to a comma-separated list (for example `14,15`), or supply an array of numbers in `flow.navtexLocalConfig.metareas` (which takes precedence). An unset configuration preserves the original 1,2,3 polling list; an invalid configuration rejects polling rather than silently fetching all areas. METAREA VIII uses both WMO pages, 8N and 8S, and retains their source identifiers. WMO product availability varies: [WWMIWS portal](https://wwmiws.wmo.int/index.php/metareas/bulletinsetlist).
+
+For any METAREA, use the flow's verified GeoJSON coverage input to supply provider-specific named-area polygons, optional aliases and source URLs. The collector and named-area parser support these names without code changes. Radius filtering uses supplied coverage (the legacy European screening envelopes remain marked approximate and can be disabled with `strict=1`). A missing polygon or unknown forecast heading does not make a product local. This change does not install a validated worldwide polygon catalogue or automatically change the polling list with GPS position; those are separate requirements. Existing automatic METAREA sources may still be used independently. Whole-product coverage matches remain inspectable in the flow but are not promoted to block-level forecasts in Passage Briefing without individual area selection.
 2. Set **High Seas Bulletin Sources** to the URL below, save, and click **Update now** after the first poll. Adjust `radiusNm` for your waters.
 
 ```text

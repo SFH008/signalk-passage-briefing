@@ -253,8 +253,11 @@ function parseLocalNavtex(text, requestedPosition) {
       "Expected Node-RED local NAVTEX JSON in areas or radius mode",
     );
   }
-  if (feed.mode === "areas" && ![1, 2, 3].includes(feed.area)) {
-    throw new Error("Local NAVTEX named-area feed requires METAREA 1, 2, or 3");
+  if (
+    feed.mode === "areas" &&
+    (!Number.isInteger(feed.area) || feed.area < 1 || feed.area > 21)
+  ) {
+    throw new Error("Local NAVTEX named-area feed requires METAREA 1–21");
   }
   if (
     feed.mode === "radius" &&
