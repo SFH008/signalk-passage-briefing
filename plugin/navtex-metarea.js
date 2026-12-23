@@ -200,6 +200,21 @@ function regionDistance(polygons, p, v) {
   return nm < 1e-5 ? 0 : nm;
 }
 
+// Shared WGS84 polygon kernel, also used for individual forecast-area coverage.
+// Coordinates are GeoJSON longitude/latitude; result is nautical miles.
+function compileGeometry(geometry) {
+  if (!["Polygon","MultiPolygon"].includes(geometry?.type)) throw new Error("Expected Polygon or MultiPolygon");
+  const raw = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  if (!Array.isArray(raw) || !raw.length) throw new Error("Empty polygon geometry");
+  return raw.map(polygon);
+}
+
+function geometryDistanceNm(compiled, input) {
+  const p = position(input);
+  if (!p) throw new Error("Invalid vessel GPS position");
+  return regionDistance(compiled,p,vector(p.lon,p.lat));
+}
+
 function resolveMetareas(catalogue, input, radiusNm = DEFAULTS.radiusNm) {
   const p = position(input);
   if (!p) throw new Error("Invalid vessel GPS position");
@@ -275,4 +290,4 @@ function createResolver(catalogue, options = {}) {
   };
 }
 
-module.exports = { DEFAULTS, pageIds, createCatalogue, loadCatalogue, resolveMetareas, createResolver, distanceNm };
+module.exports = { DEFAULTS, pageIds, createCatalogue, loadCatalogue, resolveMetareas, createResolver, distanceNm, compileGeometry, geometryDistanceNm };
