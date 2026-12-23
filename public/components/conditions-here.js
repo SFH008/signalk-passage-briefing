@@ -124,7 +124,6 @@ class ConditionsHere extends HTMLElement {
         dt { color: var(--color-grey); }
         dd { margin: 0; font-family: var(--font-data, ui-monospace, monospace); }
         .console { margin: 0; white-space: pre-wrap; font-family: var(--font-data, ui-monospace, monospace); font-size: 0.85rem; }
-        #bulletin-reader summary { cursor: pointer; font-weight: 700; }
         #bulletin-reader pre { margin-top: 12px; overflow-wrap: anywhere; }
         .severe { color: var(--color-red); font-weight: 700; }
         .card-head {
@@ -185,10 +184,10 @@ class ConditionsHere extends HTMLElement {
         </dl>
         <horizon-sparkline id="spark"></horizon-sparkline>
       </section>
-      <details class="sk-card" id="bulletin-reader" hidden>
-        <summary id="bulletin-title">Marine bulletins</summary>
+      <section class="sk-card" id="bulletin-reader" hidden>
+        <h3 id="bulletin-title">Local NAVTEX</h3>
         <pre class="console" id="bulletin-text"></pre>
-      </details>
+      </section>
       </div>
       <section class="sk-card theme-red" id="warnings-card" hidden>
         <h3>Warnings for these waters</h3>
