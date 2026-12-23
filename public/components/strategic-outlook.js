@@ -41,6 +41,7 @@ class StrategicOutlook extends HTMLElement {
         }
         .paired-panels > * { min-width: 0; }
         .passage-summary { align-items: stretch; }
+        .alerts-sources { align-items: stretch; }
         #map-card, #cap-card { grid-column: 1; }
         #bulletin-card, source-status { grid-column: 2; }
         #warnings-map { --pb-map-height: 640px; }
@@ -186,7 +187,7 @@ strong.sev {
         <pre class="console" id="bulletin">No bulletin cached</pre>
       </section>
       </div>
-      <div class="paired-panels">
+      <div class="paired-panels alerts-sources">
       <section class="sk-card theme-red" id="cap-card" hidden>
         <h2>Official Alerts</h2>
         <div id="cap-alerts"></div>
