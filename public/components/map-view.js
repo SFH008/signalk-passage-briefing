@@ -241,7 +241,7 @@ class PbMapView extends HTMLElement {
         ${SK_BASE_CSS}
         :host {
           display: block;
-          height: 320px;
+          height: var(--pb-map-height, 320px);
         }
         /* The hidden attribute must win over :host display:block —
            conditions-here toggles the element itself */
