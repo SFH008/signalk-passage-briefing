@@ -85,8 +85,109 @@ function areaKey(name) {
     .normalize("NFD")
     .replace(/\p{Diacritic}/gu, "")
     .toUpperCase()
+    .replace(/^\d+\s*[-–:]\s*/, "")
+    .replace(/[.:]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim()
     .replace(/^S\.?\s*VICENTE$/, "SAO VICENTE")
     .replace(/^ALGER$/, "ALGERIA");
+}
+
+// Keep selected blocks and their provenance in the parsed cache. Duplicate
+// suppression is presentation-only and only applies within one fresh feed.
+function forecastBlock(block, entry) {
+  const areas = block.areaNames ?? block.areas;
+  return {
+    text: block.text.trim(),
+    areas: Array.isArray(areas)
+      ? [
+          ...new Set(
+            areas
+              .filter((name) => typeof name === "string")
+              .map(areaKey)
+              .filter(Boolean),
+          ),
+        ].sort()
+      : [],
+    // Retrieval timestamps and publication IDs are not forecast validity.
+    issuedAt: block.issuedAt ?? entry.issuedAt ?? null,
+    validFrom: block.validFrom ?? entry.validFrom ?? null,
+    validTo: block.validTo ?? entry.validTo ?? null,
+  };
+}
+
+function duplicateForecastKey(block) {
+  if (
+    !block.areas?.length ||
+    /\b(?:WARNINGS?|CANCEL(?:LED|ED|LATION)?|DISTRESS|MAYDAY)\b/i.test(
+      block.text,
+    )
+  ) {
+    return null; // Never suppress warning/cancellation blocks.
+  }
+  const normalized = block.text
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .replace(/\s*=\s*$/, "")
+    .trim()
+    .toUpperCase();
+  if (!normalized) return null;
+  return JSON.stringify([
+    block.areas,
+    normalized,
+    block.issuedAt,
+    block.validFrom,
+    block.validTo,
+  ]);
+}
+
+function displayBulletinEntries(entries) {
+  const seen = new Map();
+  const sections = entries.map((item) => ({
+    item,
+    blocks: [],
+  }));
+  for (const section of sections) {
+    const { item } = section;
+    // Legacy cached snapshots have no area-scoped blocks; render as before.
+    if (!Array.isArray(item.forecastBlocks)) {
+      section.blocks.push({ text: item.text, repeatedFrom: [] });
+      continue;
+    }
+    for (const block of item.forecastBlocks) {
+      const key = duplicateForecastKey(block);
+      const previous = key === null ? null : seen.get(key);
+      if (previous && previous.item !== item) {
+        previous.repeatedFrom.push(item.title);
+        continue;
+      }
+      const display = {
+        item,
+        text: block.text,
+        repeatedFrom: [],
+        validityKnown: Boolean(block.validFrom && block.validTo),
+      };
+      section.blocks.push(display);
+      if (key !== null && !previous) seen.set(key, display);
+    }
+  }
+  return sections
+    .filter(({ item, blocks }) => blocks.length || item.warnings.length)
+    .map(({ item, blocks }) =>
+      [
+        item.title,
+        ...item.warnings,
+        ...blocks.map((block) => {
+          if (!block.repeatedFrom.length) return block.text;
+          const sources = [...new Set(block.repeatedFrom)].join("; ");
+          const caveat = block.validityKnown
+            ? ""
+            : "; forecast validity not independently verified";
+          return `${block.text}\n[Identical forecast text also received from ${sources}${caveat}.]`;
+        }),
+      ].join("\n\n"),
+    )
+    .join("\n\n");
 }
 
 function parseLocalNavtex(text, requestedPosition) {
@@ -172,6 +273,7 @@ function parseLocalNavtex(text, requestedPosition) {
       sourceUrl: entry.sourceUrl,
       lastCheckedAt: entry.lastCheckedAt,
       text: blocks.map((block) => block.text.trim()).join("\n\n"),
+      forecastBlocks: blocks.map((block) => forecastBlock(block, entry)),
       warnings,
     });
   }
@@ -231,9 +333,7 @@ function localNavtexBulletin(
       },
     ],
     issuedAt: entry.fetchedAt,
-    bulletinText: entries
-      .map((item) => [item.title, ...item.warnings, item.text].join("\n\n"))
-      .join("\n\n"),
+    bulletinText: displayBulletinEntries(entries),
     source: entry.source,
     blocks: entries.flatMap((item) =>
       item.warnings.map((text) => ({
