@@ -20,6 +20,7 @@ import {
   tacticalNow,
 } from "./models.mjs";
 import "./map-view.js";
+import "./backfill-controls.js";
 import "./passage-timeline.js";
 import { SK_BASE_CSS } from "./sk-base-css.js";
 
@@ -35,6 +36,20 @@ class TacticalDashboard extends HTMLElement {
       <style>
         ${SK_BASE_CSS}
         :host { display: block; }
+        .paired-panels {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: 16px;
+          align-items: start;
+        }
+        .paired-panels > * { min-width: 0; }
+        #map-card { grid-column: 1; }
+        #logbook { grid-column: 2; }
+        #warnings-map { --pb-map-height: 640px; }
+        @media (max-width: 700px) {
+          .paired-panels { grid-template-columns: minmax(0, 1fr); }
+          #map-card, #logbook { grid-column: 1; }
+        }
         .now { display: flex; align-items: baseline; gap: 12px; }
         .tier {
           font-family: var(--font-data, ui-monospace, monospace);
@@ -111,6 +126,7 @@ strong.sev {
         }
         .refresh:disabled { opacity: 0.5; }
       </style>
+      <div class="paired-panels">
       <section class="sk-card theme-teal">
         <div class="card-head">
           <h2>Next 24 Hours</h2>
@@ -129,14 +145,16 @@ strong.sev {
         <div id="energy"></div>
         <passage-timeline id="timeline"></passage-timeline>
       </section>
-      <section class="sk-card theme-red" id="blocks-card" hidden>
-        <h2>Warnings On Your Waters</h2>
-        <div class="console" id="blocks"></div>
-      </section>
       <section class="sk-card theme-red" id="cap-card" hidden>
         <h2>Official Alerts</h2>
         <div id="cap-alerts"></div>
       </section>
+      </div>
+      <section class="sk-card theme-red" id="blocks-card" hidden>
+        <h2>Warnings On Your Waters</h2>
+        <div class="console" id="blocks"></div>
+      </section>
+      <div class="paired-panels">
       <section class="sk-card theme-teal" id="map-card" hidden>
         <h2>Warnings Map</h2>
         <!-- The warnings map (work doc #47), same as the strategic
@@ -146,6 +164,8 @@ strong.sev {
              chart like the strategic card -->
         <pb-map-view id="warnings-map"></pb-map-view>
       </section>
+      ${this.hasAttribute("embedded") ? "" : '<backfill-controls id="logbook"></backfill-controls>'}
+      </div>
       <synoptic-chart hidden></synoptic-chart>
     `;
     this._awsEl = this.shadowRoot.getElementById("aws");

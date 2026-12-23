@@ -33,6 +33,29 @@ class StrategicOutlook extends HTMLElement {
       <style>
         ${SK_BASE_CSS}
         :host { display: block; }
+        .paired-panels {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: 16px;
+          align-items: start;
+        }
+        .paired-panels > * { min-width: 0; }
+        .passage-summary { align-items: stretch; }
+        .alerts-sources { align-items: stretch; }
+        #map-card, #cap-card { grid-column: 1; }
+        #bulletin-card, source-status { grid-column: 2; }
+        #warnings-map { --pb-map-height: 640px; }
+        #bulletin {
+          height: 640px;
+          box-sizing: border-box;
+          overflow: auto;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+        @media (max-width: 700px) {
+          .paired-panels { grid-template-columns: minmax(0, 1fr); }
+          #map-card, #cap-card, #bulletin-card, source-status { grid-column: 1; }
+        }
         .sk-card { margin-bottom: 12px; }
         pre.console { margin: 0; }
                 .cap-alert { margin: 6px 0 0; }
@@ -111,6 +134,11 @@ strong.sev {
           font-variant-numeric: tabular-nums;
         }
       </style>
+      <div class="paired-panels passage-summary">
+      <section class="sk-card theme-teal">
+        <h2>Passage Timeline</h2>
+        <passage-timeline id="timeline"></passage-timeline>
+      </section>
       <section class="sk-card theme-teal">
         <h2>ETA &amp; Motor Plan</h2>
         <div class="departure-line" id="departure-line" hidden></div>
@@ -139,18 +167,12 @@ strong.sev {
         <div id="landfall" hidden style="margin-top: 8px"></div>
         <departure-control id="departure-control"></departure-control>
       </section>
-      <section class="sk-card theme-teal">
-        <h2>Passage Timeline</h2>
-        <passage-timeline id="timeline"></passage-timeline>
-      </section>
-      <section class="sk-card theme-teal">
-        <h2>METAREA Bulletin</h2>
-        <pre class="console" id="bulletin">No bulletin cached</pre>
-      </section>
+      </div>
       <section class="sk-card theme-red" id="blocks-card" hidden>
         <h2>Warnings On Your Waters</h2>
         <div class="console" id="blocks"></div>
       </section>
+      <div class="paired-panels">
       <section class="sk-card theme-teal" id="map-card" hidden>
         <h2>Warnings Map</h2>
         <!-- The warnings map (work doc #47): the route and the same
@@ -160,11 +182,18 @@ strong.sev {
              geographic picture reads before the weather rasters. -->
         <pb-map-view id="warnings-map"></pb-map-view>
       </section>
+      <section class="sk-card theme-teal" id="bulletin-card">
+        <h2>METAREA Bulletin</h2>
+        <pre class="console" id="bulletin">No bulletin cached</pre>
+      </section>
+      </div>
+      <div class="paired-panels alerts-sources">
       <section class="sk-card theme-red" id="cap-card" hidden>
         <h2>Official Alerts</h2>
         <div id="cap-alerts"></div>
       </section>
       <source-status></source-status>
+      </div>
       <synoptic-chart hidden></synoptic-chart>
     `;
     this._etaBody = this.shadowRoot.getElementById("eta-body");

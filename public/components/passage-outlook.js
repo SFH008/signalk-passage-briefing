@@ -93,6 +93,7 @@ class PassageOutlook extends HTMLElement {
       <style>
         ${SK_BASE_CSS}
         :host { display: block; }
+        backfill-controls[hidden] { display: none; }
         header {
           display: flex; flex-wrap: wrap; gap: 8px;
           align-items: center; margin-bottom: 12px;
@@ -184,7 +185,7 @@ class PassageOutlook extends HTMLElement {
         <button id="tab-strategic" role="tab" aria-selected="false">Strategic</button>
       </div>
       <main id="view"></main>
-      ${this.embedded ? "" : "<backfill-controls></backfill-controls>"}
+      ${this.embedded ? "" : '<backfill-controls id="page-backfill"></backfill-controls>'}
       <footer id="disclaimer" hidden></footer>
     `;
 
@@ -202,6 +203,7 @@ class PassageOutlook extends HTMLElement {
     this._tabTactical = this.shadowRoot.getElementById("tab-tactical");
     this._tabStrategic = this.shadowRoot.getElementById("tab-strategic");
     this._view = this.shadowRoot.getElementById("view");
+    this._pageBackfill = this.shadowRoot.getElementById("page-backfill");
     this._disclaimerEl = this.shadowRoot.getElementById("disclaimer");
 
     // Embed mode (work doc #8): compact chrome for a plotter dialog
@@ -1028,11 +1030,14 @@ class PassageOutlook extends HTMLElement {
     }
     this._tabBar.hidden = false;
     const strategic = location.hash === "#/strategic";
+    if (this._pageBackfill) {
+      this._pageBackfill.hidden = !strategic;
+    }
     this._tabTactical.setAttribute("aria-selected", String(!strategic));
     this._tabStrategic.setAttribute("aria-selected", String(strategic));
     this._view.innerHTML = strategic
       ? "<strategic-outlook></strategic-outlook>"
-      : "<tactical-dashboard></tactical-dashboard>";
+      : `<tactical-dashboard${this.embedded ? " embedded" : ""}></tactical-dashboard>`;
     this._applyModeToView();
     // The tactical card head carries the route's Update now — the
     // same affordance conditions-here has in its card head; disabled
@@ -1053,6 +1058,9 @@ class PassageOutlook extends HTMLElement {
    * computes its rows client-side at SOG 0.
    */
   renderHere() {
+    if (this._pageBackfill) {
+      this._pageBackfill.hidden = false;
+    }
     this._tabBar.hidden = true;
     this._view.innerHTML = "<conditions-here></conditions-here>";
     this._applyModeToView();
