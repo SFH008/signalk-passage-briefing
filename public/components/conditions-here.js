@@ -89,6 +89,19 @@ class ConditionsHere extends HTMLElement {
       <style>
         ${SK_BASE_CSS}
         :host { display: block; }
+        .paired-panels {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: 16px;
+          align-items: stretch;
+        }
+        .paired-panels > * { min-width: 0; }
+        #events-card { grid-column: 1; }
+        #bulletin-reader, #cap-card { grid-column: 2; }
+        @media (max-width: 700px) {
+          .paired-panels { grid-template-columns: minmax(0, 1fr); }
+          #events-card, #bulletin-reader, #cap-card { grid-column: 1; }
+        }
         .now { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
         /* Sky line (work doc #33): tonight's sun/moon times and the
          * now cloud cover, beside the position/tier readout */
@@ -150,6 +163,7 @@ class ConditionsHere extends HTMLElement {
         }
         .zone-link:hover, .zone-link:focus { opacity: 1; }
       </style>
+      <div class="paired-panels">
       <section class="sk-card theme-teal">
         <div class="card-head">
           <h2>Conditions Here</h2>
@@ -171,6 +185,11 @@ class ConditionsHere extends HTMLElement {
         </dl>
         <horizon-sparkline id="spark"></horizon-sparkline>
       </section>
+      <details class="sk-card" id="bulletin-reader" hidden>
+        <summary id="bulletin-title">Marine bulletins</summary>
+        <pre class="console" id="bulletin-text"></pre>
+      </details>
+      </div>
       <section class="sk-card theme-red" id="warnings-card" hidden>
         <h3>Warnings for these waters</h3>
         <!-- One console box for all blocks: the global .console style
@@ -179,22 +198,20 @@ class ConditionsHere extends HTMLElement {
         <div class="console" id="warnings"></div>
         <pb-map-view id="warnings-map" hidden></pb-map-view>
       </section>
-      <details class="sk-card" id="bulletin-reader" hidden>
-        <summary id="bulletin-title">Marine bulletins</summary>
-        <pre class="console" id="bulletin-text"></pre>
-      </details>
       <synoptic-chart hidden></synoptic-chart>
+      <div class="paired-panels">
       <section class="sk-card" id="events-card" hidden>
         <h3>Celestial &amp; space events</h3>
         <div id="events"></div>
       </section>
-      <section class="sk-card" id="hazards-card" hidden>
-        <h3>Hazard events</h3>
-        <div id="hazards"></div>
-      </section>
       <section class="sk-card" id="cap-card" hidden>
         <h3>Official Alerts</h3>
         <div id="cap-alerts"></div>
+      </section>
+      </div>
+      <section class="sk-card" id="hazards-card" hidden>
+        <h3>Hazard events</h3>
+        <div id="hazards"></div>
       </section>
       <section class="sk-card" id="zones-card" hidden>
         <h3>Waters you are in</h3>
