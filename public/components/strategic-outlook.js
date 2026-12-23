@@ -40,10 +40,17 @@ class StrategicOutlook extends HTMLElement {
           align-items: start;
         }
         .paired-panels > * { min-width: 0; }
+        .passage-summary { align-items: stretch; }
         #map-card, #cap-card { grid-column: 1; }
         #bulletin-card, source-status { grid-column: 2; }
         #warnings-map { --pb-map-height: 640px; }
-        #bulletin { white-space: pre-wrap; overflow-wrap: anywhere; }
+        #bulletin {
+          height: 640px;
+          box-sizing: border-box;
+          overflow: auto;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
         @media (max-width: 700px) {
           .paired-panels { grid-template-columns: minmax(0, 1fr); }
           #map-card, #cap-card, #bulletin-card, source-status { grid-column: 1; }
@@ -126,7 +133,11 @@ strong.sev {
           font-variant-numeric: tabular-nums;
         }
       </style>
-      <div class="paired-panels">
+      <div class="paired-panels passage-summary">
+      <section class="sk-card theme-teal">
+        <h2>Passage Timeline</h2>
+        <passage-timeline id="timeline"></passage-timeline>
+      </section>
       <section class="sk-card theme-teal">
         <h2>ETA &amp; Motor Plan</h2>
         <div class="departure-line" id="departure-line" hidden></div>
@@ -154,10 +165,6 @@ strong.sev {
              land is the arrival question. -->
         <div id="landfall" hidden style="margin-top: 8px"></div>
         <departure-control id="departure-control"></departure-control>
-      </section>
-      <section class="sk-card theme-teal">
-        <h2>Passage Timeline</h2>
-        <passage-timeline id="timeline"></passage-timeline>
       </section>
       </div>
       <section class="sk-card theme-red" id="blocks-card" hidden>
