@@ -75,10 +75,10 @@ Prerequisites:
 - For Docker, shell access to the Docker host and permission to run Docker commands.
 - A persistent Signal K settings volume. The examples use container `signalk-server` and settings directory `/home/node/.signalk`; substitute your installation's values.
 
-Run the following on a Linux/Docker host. The server address and SSH username are installation-specific; no password or token belongs in the repository.
+Run the following on a Linux host (with or without Docker). The server address and SSH username are installation-specific; no password or token belongs in the repository.
 
 ```sh
-ssh YOUR_USER@YOUR_DOCKER_HOST
+ssh YOUR_USER@YOUR_SERVER
 
 git clone --branch codex/tactical-layout-development --single-branch \
   https://github.com/SFH008/signalk-passage-briefing.git
@@ -97,7 +97,7 @@ sha256sum "../$artifact"
 
 Keep the archive, its checksum and the full commit ID. `npm pack` packages the browser assets and plugin code without installing the plugin into the build machine. Archive installation in the Signal K environment resolves its runtime dependencies, so that environment needs network access or a populated npm cache.
 
-Inspect the target before installing:
+For Docker, inspect the target before installing. For a native Linux installation, continue with **Native Linux installation (without Docker)** below instead.
 
 ```sh
 container=signalk-server
@@ -148,7 +148,101 @@ fetch("http://127.0.0.1:3000/signalk", {signal: AbortSignal.timeout(10000)})
 
 Allow startup to complete before running the HTTP check; repeat it if necessary. In Signal K Admin, enable/configure Passage Briefing and open it from Webapps. A successful `/signalk` response confirms server availability, not that every optional data source is configured.
 
-For native Linux, use the same archive and backup approach in the initialized Signal K settings directory: copy the archive into `vendor/`, run `npm install --save ./vendor/ARCHIVE.tgz` as the Signal K service user, then restart Signal K using that server's service manager. Keep the archive in `vendor/`; the saved dependency is a local file reference.
+### Native Linux installation (without Docker)
+
+These commands install the plugin into an **existing, initialized Signal K server**, including a Raspberry Pi or OpenPlotter host. They do not install Signal K itself. Build the archive using the Git checkout and `npm pack` procedure above, or transfer that archive and its recorded checksum to the new host. The native server also needs Node.js **22.12 or newer** and npm, available to the account running Signal K.
+
+Identify the actual service name, service account and settings directory before proceeding. The examples below use `signalk.service`, account `signalk` and `/home/signalk/.signalk`; replace them throughout. OpenPlotter and other installations may run under a different account. The service's command line may override the default settings directory.
+
+```sh
+systemctl list-unit-files '*signalk*'
+sudo systemctl cat signalk.service
+sudo systemctl show signalk.service -p User -p Group -p ExecStart -p WorkingDirectory
+```
+
+Back up the complete settings directory using your normal backup procedure. Stop Signal K before changing its dependencies, then open a shell as its service account:
+
+```sh
+sudo systemctl stop signalk.service
+sudo -iu signalk
+```
+
+Run the following **in that service-account shell**. Set `archive` to the absolute path of the archive you built or transferred; the service account must be able to read it. Use the same Node/npm installation as the running server, particularly if it uses a version manager. If this account has no login shell, have the administrator run these commands under that account using the service's configured environment.
+
+```sh
+set -eu
+settings=/home/signalk/.signalk
+archive=/absolute/path/to/passage-briefing-COMMIT.tgz
+
+node --version
+npm --version
+test -r "$archive"
+test -f "$settings/package.json"
+test -w "$settings"
+sha256sum "$archive"
+```
+
+Confirm Node meets the minimum version and the checksum matches the recorded build checksum before continuing. Install locally as this account; running `sudo npm install` can leave files owned by root that Signal K cannot update.
+
+```sh
+cd "$settings"
+backup=$(mktemp -d ./.passage-install-backup.XXXXXX)
+cp -p package.json "$backup/"
+if [ -f package-lock.json ]; then cp -p package-lock.json "$backup/"; fi
+if [ -d node_modules/@meri-imperiumi/signalk-passage-briefing ]; then
+  cp -a node_modules/@meri-imperiumi/signalk-passage-briefing "$backup/plugin"
+fi
+printf 'Keep this backup path: %s/%s\n' "$PWD" "$backup"
+
+mkdir -p vendor
+artifact=$(basename "$archive")
+cp "$archive" "vendor/$artifact"
+npm install --save --no-audit --no-fund "./vendor/$artifact"
+node -p 'require("./node_modules/@meri-imperiumi/signalk-passage-briefing/package.json").version'
+exit
+```
+
+Record the printed backup path. Keep the archive in `vendor/`: `package.json` now references this local file for subsequent npm installs. Only after installation succeeds, run these commands from your administrator shell:
+
+```sh
+sudo systemctl start signalk.service
+sudo systemctl status signalk.service --no-pager
+sudo journalctl -u signalk.service --since '5 minutes ago' --no-pager -n 100
+curl --fail --show-error http://127.0.0.1:3000/signalk
+```
+
+Allow startup to complete and repeat the HTTP check if needed. Substitute the configured port, HTTPS URL or reverse-proxy address where applicable. Open Signal K Admin, enable/configure Passage Briefing, open it from Webapps and follow **Configure and verify a new installation** below. Use the journal commands above wherever those instructions mention Docker logs. Hard-refresh existing browser tabs with **Ctrl+F5**.
+
+If Signal K uses a user-level systemd unit, run `systemctl --user` and `journalctl --user` as its service account instead of the system-level commands above. For PM2, another supervisor or a manually started server, use that installation's normal stop/start and log commands, preserving its account, environment and settings directory.
+
+#### Native Linux rollback
+
+Stop Signal K using its service manager. As the same service account, enter the settings directory and set `backup` to the absolute backup path recorded above:
+
+```sh
+set -eu
+cd /home/signalk/.signalk
+backup=/home/signalk/.signalk/.passage-install-backup.REPLACE_ME
+test -f "$backup/package.json"
+cp -p "$backup/package.json" package.json
+if [ -f "$backup/package-lock.json" ]; then
+  cp -p "$backup/package-lock.json" package-lock.json
+else
+  rm -f package-lock.json
+fi
+npm install --no-audit --no-fund
+
+# Restore any browser patches saved from the previous installation.
+if [ -d "$backup/plugin" ]; then
+  if [ -e node_modules/@meri-imperiumi/signalk-passage-briefing ]; then
+    mv node_modules/@meri-imperiumi/signalk-passage-briefing "$backup/replaced-plugin-$(date +%s)"
+  fi
+  mkdir -p node_modules/@meri-imperiumi
+  cp -a "$backup/plugin" node_modules/@meri-imperiumi/signalk-passage-briefing
+fi
+```
+
+Keep any older `vendor/` archive referenced by the restored manifest available. Start the service from the administrator shell, check its journal and HTTP endpoint, and hard-refresh the browser. If the dependency install fails, leave the service stopped and restore the complete pre-install settings backup before starting it.
 
 ### Configure and verify a new installation
 
